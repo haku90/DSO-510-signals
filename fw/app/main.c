@@ -73,15 +73,38 @@ static uint16_t gen_tab[GEN_N_MAX];      /* played by DMA: must stay static */
 static gen_plan_t gen_pl;
 static uint16_t sig_tab[SIG_N_MAX];      /* example signal, also played by DMA */
 
+static uint16_t sig_every;                 /* ms between repeats of a signal that is not a plain loop; 0 = loop */
+static uint32_t sig_next, sig_seq;
+
+static void sig_play(void) {
+    sig_plan_t sp;
+    sig_every = 0;
+    gendac_hold();                        /* DMA must not read the table while it is rewritten */
+    if (!sig_build(&st.sig, sig_seq, sig_tab, SIG_N_MAX, &sp)) { gendac_off(); return; }
+    sig_every = sp.every_ms;
+    if (sig_every) gendac_once(sig_tab, sp.n, sp.psc, sp.arr);
+    else gendac_load(sig_tab, sp.n, sp.psc, sp.arr);
+}
+
+/* Main loop: start the next repeat when it is due and the last one is out. */
+static void sig_poll(void) {
+    uint32_t now = millis();
+    if (!st.sig.on || !sig_every || (int32_t)(now - sig_next) < 0 || !gendac_done()) return;
+    uint32_t every = sig_every;
+    sig_next += every;
+    if ((int32_t)(now - sig_next) >= 0) sig_next = now + every;      /* the loop was busy: do not catch up */
+    sig_seq++;
+    sig_play();
+}
+
 /* Push the generator settings to the hardware. */
 static void gen_apply(void) {
     gen_clamp(&st.gen);
     gen_pl = gen_plan(st.gen.wave == GEN_DC ? 1000u : st.gen.freq_hz);
     if (st.sig.on) {
-        sig_plan_t sp;
-        gendac_hold();
-        if (sig_build(&st.sig, sig_tab, SIG_N_MAX, &sp)) gendac_load(sig_tab, sp.n, sp.psc, sp.arr);
-        else gendac_off();
+        sig_seq = 0;
+        sig_play();
+        sig_next = millis() + sig_every;
         return;
     }
     if (!st.gen.on) { gendac_off(); return; }
@@ -564,8 +587,8 @@ int main(void) {
         static uint8_t b[CFG_LEN];
         int z = 0;
         int n = cfgfile_load(b, sizeof b);
-        int full = n == (int)CFG_LEN;            /* a file from the original firmware has no signal block */
-        if (n > 0 && n <= (int)sizeof b && settings_unpack(b, full ? SETTINGS_LEN : (uint32_t)n, &st, &cal, &z)) {
+        int full = n == (int)CFG_LEN;            /* else: no signal block, or one of an earlier version */
+        if (n > 0 && n <= (int)sizeof b && settings_unpack(b, n > (int)SETTINGS_LEN ? SETTINGS_LEN : (uint32_t)n, &st, &cal, &z)) {
             if (full) full = sig_unpack(b + SETTINGS_LEN, &st.sig);
             settings_pack(cfg_saved, &st, &cal, z);
             sig_pack(cfg_saved + SETTINGS_LEN, &st.sig);
@@ -586,6 +609,7 @@ int main(void) {
     for (;;) {
         usbd_poll();
         stream_poll();
+        sig_poll();
         if (stream_mode() == STREAM_LOG) { idle_since = millis(); logger_step(); WDT_CMD = 0xAAAA; continue; }
         int usb_on = stream_mode() == STREAM_FRAMES;
         if (usb_on != usb_marker) { usb_marker = (uint8_t)usb_on; ui_draw_usb(usb_on); }

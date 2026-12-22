@@ -8,14 +8,14 @@
 
 static uint16_t tab[SIG_N_MAX], tab2[SIG_N_MAX];
 static sig_plan_t P;
-static uint32_t N;
+static uint32_t N, SEQ;
 
 static double rate(void) { return 240e6 / ((double)(P.psc + 1) * (P.arr + 1)); }
 static int hi_at(double us) {                          /* logic level at a time, table looped */
     long i = (long)floor(us * 1e-6 * rate());
     return tab[((i % (long)N) + (long)N) % (long)N] > 1500;
 }
-static void build(sig_cfg_t *c) { N = sig_build(c, tab, SIG_N_MAX, &P); CHECK(N > 0); CHECK_EQ(N, P.n);
+static void build(sig_cfg_t *c) { N = sig_build(c, SEQ, tab, SIG_N_MAX, &P); CHECK(N > 0); CHECK_EQ(N, P.n);
                                   CHECK((P.psc + 1.0) * (P.arr + 1.0) >= 240.0); }
 static double len_us(void) { return N / rate() * 1e6; }
 static double next_edge(double t, int level) {         /* first time >= t at which the line is at level */
@@ -177,18 +177,179 @@ static void t_dmx(void) {
     }
 }
 
-static void t_ir(void) {
-    sig_cfg_t c; sig_defaults(&c); sig_select(&c, SIG_IR);
-    for (int bad = 0; bad < 2; bad++) {
-        c.fault = bad ? SIG_F_BAD : 0; build(&c);
-        CHECK_NEAR(len_us(), 108000, 50);
-        CHECK_NEAR(next_edge(0, 1), 9000, 150);
-        double t = next_edge(9200, 0); CHECK_NEAR(t, 13500, 150);
-        uint32_t v = 0;
-        for (int i = 0; i < 32; i++) { double r = next_edge(t, 1), f = next_edge(r, 0); v |= (uint32_t)(f - r > 1100) << i; t = f; }
-        CHECK_EQ(v & 0xFFFFFF, 0x45FF00);
-        CHECK_EQ(((v >> 16 & 0xFF) ^ (v >> 24)) == 0xFF, !bad);
+/* NEC / Samsung receiver output: measures mark and space lengths */
+static uint32_t ir_pulse(int samsung) {
+    double head = samsung ? 4500 : 9000;
+    CHECK_NEAR(next_edge(0, 1), head, 150);
+    double t = next_edge(head + 200, 0); CHECK_NEAR(t, head + 4500, 150);
+    uint32_t v = 0;
+    for (int i = 0; i < 32; i++) { double r = next_edge(t, 1), f = next_edge(r, 0); v |= (uint32_t)(f - r > 1100) << i; t = f; }
+    return v;
+}
+static int rc5(int *err) {                             /* Manchester, active low: 1 = high then low */
+    int v = 0; *err = 0;
+    double t0 = next_edge(0, 0) - 889;                 /* first bit is 1: its mark is the second half */
+    for (int i = 0; i < 14; i++) {
+        double t = t0 + i * 1778;
+        int a = t + 444 < 0 ? 1 : hi_at(t + 444), b = hi_at(t + 1333);
+        if (a == b) (*err)++;
+        v = v << 1 | a;
     }
+    return v;
+}
+static void t_ir(void) {
+    static const uint16_t code[] = {0x0045, 0xFF00, 0x1234, 0xE0E0};
+    sig_cfg_t c; sig_defaults(&c); sig_select(&c, SIG_IR);
+    for (int k = 0; k < 4; k++) for (int bad = 0; bad < 2; bad++) {
+        uint32_t ad = code[k] >> 8, cm = code[k] & 255; int e;
+        c.ir_code = code[k]; c.fault = bad ? SIG_F_BAD : 0; c.line = IR_RX;
+        c.opt = IR_NEC; build(&c); CHECK_EQ(P.every_ms, 108); CHECK(len_us() < 100000);
+        uint32_t v = ir_pulse(0);
+        CHECK_EQ(v & 0xFFFFFF, ad | (ad ^ 255) << 8 | cm << 16); CHECK_EQ(((v >> 16 & 255) ^ (v >> 24)) == 255, !bad);
+        c.opt = IR_SAMSUNG; build(&c); v = ir_pulse(1);
+        CHECK_EQ(v & 0xFFFFFF, ad | ad << 8 | cm << 16); CHECK_EQ(((v >> 16 & 255) ^ (v >> 24)) == 255, !bad);
+        c.opt = IR_RC5; build(&c); int r = rc5(&e);
+        CHECK_EQ(e, bad); if (!bad) CHECK_EQ(r, 0x3000 | (ad & 31) << 6 | (cm & 63));
+        /* LED drive: rectifying the carrier gives the receiver signal back */
+        for (int o = 0; o < 3; o++) {
+            c.opt = (uint8_t)o; c.line = IR_LED; build(&c);
+            int cyc = 0; double first = -1, last = 0;
+            for (uint32_t i = 0; i < N; i++) if (tab[i] > 1500 && (!i || tab[i - 1] < 1500)) { if (first < 0) first = i; else if (i - first < 100) { cyc++; last = i; } }
+            CHECK_NEAR(cyc / ((last - first) / rate()), o == IR_RC5 ? 36000 : 38000, 200);
+            CHECK(tab[N - 1] == 0);                    /* the LED is off between frames */
+            for (uint32_t i = 0; i + 1 < N; i++) tab2[i] = (tab[i] > 1500 || tab[i + 1] > 1500 || (i && tab[i - 1] > 1500 && i + 2 < N && tab[i + 2] > 1500)) ? 0 : 4000;
+            tab2[N - 1] = 4000; memcpy(tab, tab2, sizeof tab);
+            if (o == IR_NEC) { v = ir_pulse(0); CHECK_EQ(v & 0xFFFFFF, ad | (ad ^ 255) << 8 | cm << 16); }
+            if (o == IR_SAMSUNG) { v = ir_pulse(1); CHECK_EQ(v & 0xFFFFFF, ad | ad << 8 | cm << 16); }
+            if (o == IR_RC5 && !bad) { CHECK_EQ(rc5(&e), 0x3000 | (ad & 31) << 6 | (cm & 63)); CHECK_EQ(e, 0); }
+        }
+    }
+}
+
+static void t_rf(void) {
+    static const uint32_t code[] = {0x5A5A51, 0, 0xFFFFFF, 0x123456};
+    sig_cfg_t c; sig_defaults(&c); sig_select(&c, SIG_RF);
+    for (int o = 0; o < 4; o++) for (int k = 0; k < 4; k++) for (int l = 0; l < 2; l++) for (int bad = 0; bad < 2; bad++) {
+        c.opt = (uint8_t)o; c.line = (uint8_t)l; c.rf_code = code[k]; c.fault = bad ? SIG_F_BAD : 0; build(&c);
+        double T = sig_opt_value(SIG_RF, o), t, h = 0, lo = 0; uint32_t v = 0; int err = 0, n = l ? 12 : 24;
+        CHECK_EQ(P.every_ms, 0);
+        /* find the long gap, then read the pulses that follow it */
+        t = 0; do { t = next_edge(t, 0); double u = next_edge(t, 1); lo = u - t; t = u; } while (lo < 20 * T);
+        CHECK_NEAR(lo / T, l ? 36 : 31, 0.3);
+        if (l) t = next_edge(t, 0);                    /* start pulse */
+        for (int i = 0; i < n; i++) {
+            double e1 = next_edge(t, l ? 1 : 0), e2 = next_edge(e1, l ? 0 : 1);
+            if (l) { lo = (e1 - t) / T; h = (e2 - e1) / T; } else { h = (e1 - t) / T; lo = (e2 - e1) / T; }
+            int one = l ? lo > h : h > lo;
+            double wh = l ? (one ? 1 : 2) : (one ? 3 : 1), wl = l ? 3 - wh : 4 - wh;
+            if (fabs(h - wh) > 0.3 || (fabs(lo - wl) > 0.3 && !(l == 0 && i == n - 1))) err++;
+            v = v << 1 | (uint32_t)one; t = e2;
+        }
+        CHECK_EQ(err > 0, bad); if (!bad) CHECK_EQ(v, l ? code[k] & 0xFFF : code[k]);
+    }
+}
+
+static int nmea_ok(const char *s) {                    /* checksum of one sentence */
+    int x = 0; if (*s++ != '$') return 0;
+    while (*s && *s != '*') x ^= *s++;
+    return *s == '*' && strtol(s + 1, 0, 16) == x;
+}
+static void t_gps(void) {
+    static const int32_t pos[][2] = {{522297, 210122}, {-338688, 1512093}, {515007, -1246}, {900000, -1800000}, {0, 9999}};
+    sig_cfg_t c; uint8_t b[256]; int fe;
+    sig_defaults(&c); sig_select(&c, SIG_GPS);
+    for (int o = 0; o < 4; o++) for (int k = 0; k < 5; k++) for (int bad = 0; bad < 2; bad++) {
+        c.opt = (uint8_t)o; c.lat_e4 = pos[k][0]; c.lon_e4 = pos[k][1]; c.fault = bad ? SIG_F_BAD : 0;
+        SEQ = 3725; build(&c); SEQ = 0;
+        CHECK_EQ(P.every_ms, 1000); CHECK(len_us() < 900000); CHECK(tab[N - 1] > 1500);
+        int n = uart_decode(sig_opt_value(SIG_GPS, o), 0, b, 255, &fe); b[n] = 0; CHECK_EQ(fe, 0);
+        char *g = (char *)b, *r = strstr(g, "\r\n$GPRMC"); CHECK(r != 0); if (!r) return;
+        r += 2; CHECK(strcmp(r + strlen(r) - 2, "\r\n") == 0);
+        CHECK(nmea_ok(g)); CHECK(nmea_ok(r)); CHECK(strncmp(g, "$GPGGA,130205.00,", 17) == 0);
+        double la, lo; char ns, ew, st; int q = -1;
+        if (bad) { CHECK(strstr(r, "130205.00,V,") != 0); CHECK(strstr(g, ",,,,,0,00,") != 0); continue; }
+        CHECK_EQ(sscanf(g + 17, "%lf,%c,%lf,%c,%d", &la, &ns, &lo, &ew, &q), 5); CHECK_EQ(q, 1);
+        la = floor(la / 100) + fmod(la, 100) / 60; lo = floor(lo / 100) + fmod(lo, 100) / 60;
+        CHECK_NEAR(ns == 'S' ? -la : la, pos[k][0] / 1e4, 1e-5); CHECK_NEAR(ew == 'W' ? -lo : lo, pos[k][1] / 1e4, 1e-5);
+        CHECK_EQ(sscanf(r + 17, "%c,%lf,%c", &st, &la, &ns), 3); CHECK_EQ(st, 'A');
+        int commas = 0; for (char *q2 = g; q2 < r; q2++) commas += *q2 == ','; CHECK_EQ(commas, 14);
+        commas = 0; for (char *q2 = r; *q2; q2++) commas += *q2 == ','; CHECK_EQ(commas, 12);
+    }
+}
+
+/* APRS: a receiver of its own - tone correlators, clock recovery from the tone changes, NRZI, HDLC, CRC */
+static int aprs_rx(uint8_t *out, int *good) {
+    static float x[SIG_N_MAX]; static int d[SIG_N_MAX];
+    double fs = rate(), mean = 0; int w = (int)(fs / 1200 + 0.5), best = 0; *good = 0;
+    for (uint32_t i = 0; i < N; i++) mean += tab[i];
+    for (uint32_t i = 0; i < N; i++) x[i] = (float)(tab[i] - mean / N);
+    for (uint32_t i = 0; i + (uint32_t)w < N; i++) {
+        double e[2];
+        for (int f = 0; f < 2; f++) { double c = 0, s = 0, om = 2 * 3.14159265358979 * (f ? 2200 : 1200) / fs;
+            for (int k = 0; k < w; k++) { c += x[i + (uint32_t)k] * cos(om * k); s += x[i + (uint32_t)k] * sin(om * k); } e[f] = c * c + s * s; }
+        d[i] = e[1] > e[0];
+    }
+    double ph = 0; int prev = d[0], lastbit = d[0], ones = 0, nb = 0, in = 0; uint8_t buf[200] = {0};
+    for (uint32_t i = 1; i + (uint32_t)w < N; i++) {
+        if (d[i] != prev) { ph += (0.0 - (ph > 0.5 ? ph - 1 : ph)) * 0.5; prev = d[i]; }   /* pull changes to phase 0 */
+        double o = ph; ph += 1200 / fs;
+        if (o < 0.5 && ph >= 0.5) {
+            int b = d[i] == lastbit; lastbit = d[i];
+            if (b) { ones++; if (ones > 6) in = 0; }
+            if (!b && ones == 6) {                     /* flag: 7 of its bits are already in the buffer */
+                int bytes = (nb - 7) / 8;
+                if (in && nb - 7 >= 136 && (nb - 7) % 8 == 0) {
+                    unsigned crc = 0xFFFF; for (int k = 0; k < bytes; k++) { crc ^= buf[k]; for (int m = 0; m < 8; m++) crc = crc & 1 ? crc >> 1 ^ 0x8408 : crc >> 1; }
+                    best = bytes - 2; memcpy(out, buf, (size_t)best); if (crc == 0xF0B8) (*good)++;
+                }
+                in = 1; nb = 0; ones = 0; memset(buf, 0, sizeof buf);
+            } else if (!b && ones == 5) ones = 0;      /* stuffed bit */
+            else { if (in && nb < 1500) { buf[nb / 8] |= (uint8_t)(b << (nb % 8)); nb++; } if (!b) ones = 0; }
+        }
+        if (ph >= 1) ph -= 1;
+    }
+    return best;
+}
+static void t_aprs(void) {
+    static const struct { const char *call, *txt; int32_t la, lo; const char *src; int ssid; const char *info; } T[] = {
+        {"N0CALL-7 ", "DSO-510 TEST    ", 522297, 210122, "N0CALL", 7, "!5213.78N/02100.73E[DSO-510 TEST"},
+        {"SP5ABC-15", "~~~~~~~~~~~~~~~~", -338688, -1512093, "SP5ABC", 15, "!3352.13S/15112.56W[~~~~~~~~~~~~~~~~"},
+        {"SQ1A     ", "                ", 0, 9999, "SQ1A  ", 0, "!0000.00N/00059.99E[ "},
+        {"UUUUUU-0 ", "????????????????", 900000, 1800000, "UUUUUU", 0, "!9000.00N/18000.00E[????????????????"},
+    };
+    sig_cfg_t c; uint8_t f[200]; int good; uint32_t longest = 0;
+    sig_defaults(&c); sig_select(&c, SIG_APRS);
+    for (int k = 0; k < 4; k++) for (int ft = 0; ft < SIG_F_NUM; ft++) {
+        memcpy(c.call, T[k].call, 10); memcpy(c.text, T[k].txt, 17); c.lat_e4 = T[k].la; c.lon_e4 = T[k].lo; c.fault = (uint8_t)ft;
+        build(&c); if (N > longest) longest = N;
+        CHECK_EQ(P.every_ms, 5000); CHECK_NEAR(rate(), 13200, 5); CHECK_NEAR(tab[N - 1], gen_code_mv(3000) / 2, 260);
+        int n = aprs_rx(f, &good), L = (int)strlen(T[k].info);
+        CHECK_EQ(good, ft != SIG_F_BAD); CHECK_EQ(n, 16 + L);
+        CHECK_EQ(f[13] & 1, 1); CHECK_EQ(f[13] >> 1 & 15, T[k].ssid); CHECK_EQ(f[14], 0x03); CHECK_EQ(f[15], 0xF0);
+        for (int i = 0; i < 6; i++) { CHECK_EQ(f[i] >> 1, "APZ510"[i]); CHECK_EQ(f[7 + i] >> 1, T[k].src[i]); CHECK_EQ(f[i] & 1, 0); }
+        if (n == 16 + L) CHECK(memcmp(f + 16, T[k].info, (size_t)L) == 0);
+    }
+    printf("aprs: longest packet %u samples\n", longest);
+}
+
+static void t_fields(void) {
+    sig_cfg_t c; char b[24]; sig_defaults(&c); sig_select(&c, SIG_APRS);
+    CHECK_EQ(sig_field_text(&c, SIG_FLD_POS, b), 18); CHECK_STR(b, "52.2297N 021.0122E");
+    int cur = 0, seen = 0; do { cur = sig_field_next(&c, SIG_FLD_POS, cur); CHECK(b[cur] != '.' && b[cur] != ' '); seen++; } while (cur && seen < 30);
+    CHECK_EQ(seen, 15);
+    sig_field_edit(&c, SIG_FLD_POS, 0, 1); CHECK_EQ(c.lat_e4, 622297);
+    sig_field_edit(&c, SIG_FLD_POS, 0, 1); sig_field_edit(&c, SIG_FLD_POS, 0, 1); sig_field_edit(&c, SIG_FLD_POS, 0, 1); CHECK_EQ(c.lat_e4, 22297);   /* 9x is out of range */
+    sig_field_edit(&c, SIG_FLD_POS, 6, -1); CHECK_EQ(c.lat_e4, 22296); sig_field_edit(&c, SIG_FLD_POS, 7, 1); CHECK_EQ(c.lat_e4, -22296);
+    sig_field_edit(&c, SIG_FLD_POS, 9, 1); CHECK_EQ(c.lon_e4, 1210122); sig_field_edit(&c, SIG_FLD_POS, 17, 1); CHECK_EQ(c.lon_e4, -1210122);
+    sig_field_edit(&c, SIG_FLD_POS, 16, 1); CHECK_EQ(c.lon_e4, -1210123);
+    for (int i = 0; i < 18; i++) for (int k = 0; k < 25; k++) { sig_field_edit(&c, SIG_FLD_POS, i, k % 3 ? 1 : -1); CHECK(abs(c.lat_e4) <= 900000 && abs(c.lon_e4) <= 1800000); }
+    sig_field_edit(&c, SIG_FLD_ID, 0, 1); CHECK_EQ(c.call[0], 'O'); sig_field_edit(&c, SIG_FLD_ID, 8, -1); CHECK_EQ(c.call[8], '-');
+    sig_select(&c, SIG_RF); sig_field_text(&c, SIG_FLD_ID, b); CHECK_STR(b, "5A5A51");
+    sig_field_edit(&c, SIG_FLD_ID, 1, 6); CHECK_EQ(c.rf_code, 0x505A51); sig_field_edit(&c, SIG_FLD_ID, 1, -1); CHECK_EQ(c.rf_code, 0x5F5A51);
+    c.line = RF_HT12; sig_field_text(&c, SIG_FLD_ID, b); CHECK_STR(b, "A51"); sig_field_edit(&c, SIG_FLD_ID, 0, 1); CHECK_EQ(c.rf_code, 0x5F5B51);
+    sig_select(&c, SIG_IR); sig_field_text(&c, SIG_FLD_ID, b); CHECK_STR(b, "0045"); sig_field_edit(&c, SIG_FLD_ID, 3, 1); CHECK_EQ(c.ir_code, 0x46);
+    CHECK_EQ(sig_field_text(&c, SIG_FLD_TEXT, b), 0);
+    CHECK_STR(sig_opt_text(SIG_UART, 7, b), "115200 bd"); CHECK_STR(sig_opt_text(SIG_IR, 1, b), "Samsung");
 }
 
 static void t_analogue(void) {
@@ -220,7 +381,7 @@ static void t_limits(void) {                           /* everything fits, at ev
     uint32_t longest = 0;
     for (int s = 0; s < SIG_NUM; s++) for (int o = 0; o < sig_opts(s); o++) for (int l = 0; l < sig_lines(s); l++)
         for (int f = 0; f < SIG_F_NUM; f++) for (int lv = SIG_LEVEL_MIN; lv <= SIG_LEVEL_MAX; lv += 13) {
-            sig_defaults(&c); sig_select(&c, s); memset(c.text, 'U', 16);
+            sig_defaults(&c); sig_select(&c, s); memset(c.text, '~', 16); memset(c.call, 'Z', 9);
             c.opt = (uint8_t)o; c.line = (uint8_t)l; c.fault = (uint8_t)f; c.level_dv = (uint8_t)lv;
             build(&c);
             if (N > longest) longest = N;
@@ -229,18 +390,21 @@ static void t_limits(void) {                           /* everything fits, at ev
         }
     printf("signals: longest table %u of %u samples\n", longest, SIG_N_MAX);
     sig_defaults(&c);
-    CHECK_EQ(sig_build(&c, tab, 100, &P), 0); CHECK_EQ(P.n, 0);          /* too small a table is refused */
+    CHECK_EQ(sig_build(&c, 0, tab, 100, &P), 0); CHECK_EQ(P.n, 0);          /* too small a table is refused */
     for (int s = 0; s < SIG_NUM; s++) {
         CHECK(strlen(sig_name(s)) <= 9); CHECK(strlen(sig_hint(s)) <= 28);
         for (int f = 0; f < SIG_F_NUM; f++) CHECK(strlen(sig_fault_name(s, f)) <= 12);
     }
     memset(&c, 0xFF, sizeof c); sig_clamp(&c);
     CHECK_EQ(c.sig, SIG_UART); CHECK_EQ(c.level_dv, 31); CHECK_EQ(c.fault, 0); CHECK_EQ(c.text[16], 0); CHECK_EQ(c.text[3], ' ');
+    CHECK_EQ(c.call[0], ' '); CHECK_EQ(c.rf_code, 0xFFFFFF); CHECK_EQ(c.lat_e4, -1);
 }
 
 static void t_store(void) {
     sig_cfg_t a, b; uint8_t o[SIG_BLOCK_LEN];
+    memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);      /* padding too: compared with memcmp */
     sig_defaults(&a); sig_select(&a, SIG_CAN); a.on = 1; a.opt = 1; a.fault = 2; a.level_dv = 25; memcpy(a.text, "Ala ma kota     ", 17);
+    memcpy(a.call, "SP5ABC-9 ", 10); a.lat_e4 = -123456; a.lon_e4 = 1799999; a.rf_code = 0xABCDEF; a.ir_code = 0x1234;
     sig_pack(o, &a); sig_defaults(&b);
     CHECK_EQ(sig_unpack(o, &b), 1); CHECK(memcmp(&a, &b, sizeof a) == 0);
     for (unsigned i = 0; i < SIG_BLOCK_LEN; i++) { o[i] ^= 1; CHECK_EQ(sig_unpack(o, &b), 0); o[i] ^= 1; }
@@ -259,7 +423,7 @@ static void t_menu(void) {
     CHECK_EQ(key(&s, KEY_WHEEL_PRESS), CHG_SCREEN); CHECK_EQ(s.sig_open, 1); CHECK_EQ(s.menu_open, 0);
     CHECK_EQ(key(&s, KEY_WHEEL_R), R); CHECK_EQ(s.sig.on, 1);
     CHECK_EQ(key(&s, KEY_DOWN), CHG_GENPAGE); CHECK_EQ(key(&s, KEY_WHEEL_R), R); CHECK_EQ(s.sig.sig, SIG_I2C);
-    key(&s, KEY_WHEEL_L); key(&s, KEY_WHEEL_L); CHECK_EQ(s.sig.sig, SIG_NOISE);
+    key(&s, KEY_WHEEL_L); key(&s, KEY_WHEEL_L); CHECK_EQ(s.sig.sig, SIG_NUM - 1);
     key(&s, KEY_WHEEL_R); CHECK_EQ(s.sig.sig, SIG_UART); CHECK_EQ(s.sig.opt, 3);
     key(&s, KEY_DOWN); key(&s, KEY_WHEEL_R); CHECK_EQ(s.sig.opt, 4);
     key(&s, KEY_DOWN); CHECK_EQ(key(&s, KEY_WHEEL_R), 0);                /* one wire: nothing to choose */
@@ -281,5 +445,5 @@ static void t_menu(void) {
 }
 
 void test_signals(void) {
-    t_uart(); t_i2c(); t_spi(); t_onewire(); t_can(); t_dmx(); t_ir(); t_analogue(); t_limits(); t_store(); t_menu();
+    t_uart(); t_i2c(); t_spi(); t_onewire(); t_can(); t_dmx(); t_ir(); t_rf(); t_gps(); t_aprs(); t_fields(); t_analogue(); t_limits(); t_store(); t_menu();
 }

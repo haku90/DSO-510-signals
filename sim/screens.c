@@ -38,7 +38,7 @@ static void scene(const scope_state_t *st, int batt, const char *dir, const char
     int on = g.on;
     if (st->sig.on) {
         sig_plan_t q;
-        tn = sig_build(&st->sig, gtab, SIG_N_MAX, &q);
+        tn = sig_build(&st->sig, 0, gtab, SIG_N_MAX, &q);
         p.psc = q.psc; p.arr = q.arr; on = 1;
     }
     double dac_rate = 240e6 / ((double)(p.psc + 1) * (p.arr + 1));
@@ -125,6 +125,7 @@ int main(int argc, char **argv) {
     static const struct { uint8_t sig; uint32_t ns; const char *file; } show[] = {
         {SIG_UART, 1000000, "sig_uart"}, {SIG_I2C, 100000, "sig_i2c"}, {SIG_CAN, 100000, "sig_can"},
         {SIG_IR, 10000000, "sig_ir"}, {SIG_SERVO, 5000000, "sig_servo"}, {SIG_ECG, 50000000, "sig_ecg"},
+        {SIG_APRS, 1000000, "sig_aprs"}, {SIG_RF, 5000000, "sig_rf"}, {SIG_GPS, 2000000, "sig_gps"},
     };
     for (unsigned i = 0; i < sizeof show / sizeof show[0]; i++) {
         sig_select(&st.sig, show[i].sig); st.tdiv = (int8_t)tdiv_index(show[i].ns);
@@ -136,6 +137,10 @@ int main(int argc, char **argv) {
     scene(&st, 90, dir, "signals_text");
     sig_select(&st.sig, SIG_IR); st.sig.fault = SIG_F_BAD; st.sig_item = 1;
     scene(&st, 90, dir, "signals_ir");
+    st.sig.fault = SIG_F_NONE; sig_select(&st.sig, SIG_APRS); st.sig_item = 7; st.sig_cur = 2;
+    scene(&st, 90, dir, "signals_aprs");
+    sig_select(&st.sig, SIG_RF); st.sig_cur = 3; scene(&st, 90, dir, "signals_rf");
+    sig_select(&st.sig, SIG_GPS); st.sig_item = 8; st.sig_cur = 5; scene(&st, 90, dir, "signals_gps");
     st.sig_open = 0; st.menu_open = 1; st.menu_item = 9;
     scene(&st, 90, dir, "menu_signals");
 

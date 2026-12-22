@@ -40,7 +40,7 @@ void gendac_init(void) {
     DAC_CTRL |= 1u;                                    /* enable: output 0 V */
 }
 
-void gendac_load(const uint16_t *tab, uint16_t n, uint16_t psc, uint16_t arr) {
+static void play(const uint16_t *tab, uint16_t n, uint16_t psc, uint16_t arr, uint32_t circular) {
     stop();
     TMR_DIV(TMR6_BASE) = psc;
     TMR_PR(TMR6_BASE) = arr;
@@ -48,13 +48,17 @@ void gendac_load(const uint16_t *tab, uint16_t n, uint16_t psc, uint16_t arr) {
     DMA2_C3PADDR = (uint32_t)&DAC_D1DTH12R;
     DMA2_C3MADDR = (uint32_t)tab;
     DMA2_C3DTCNT = n;
-    DMA2_C3CTRL = 0x10 | 0x20 | 0x80 | 0x200 | 0x400;  /* mem -> periph, circular, mem increment, 16-bit both */
+    DMA2_C3CTRL = 0x10 | circular | 0x80 | 0x200 | 0x400;  /* mem -> periph, mem increment, 16-bit both */
     DMA2_C3CTRL |= 1u;
     DAC_CTRL |= 4u;                                    /* trigger enable (TMR6) */
     DAC_CTRL |= 0x1000u;                               /* DMA request enable */
     TMR_SWEVT(TMR6_BASE) = 1;                          /* load prescaler/reload, first sample */
     TMR_CTRL1(TMR6_BASE) |= 1u;
 }
+
+void gendac_load(const uint16_t *tab, uint16_t n, uint16_t psc, uint16_t arr) { play(tab, n, psc, arr, 0x20); }
+void gendac_once(const uint16_t *tab, uint16_t n, uint16_t psc, uint16_t arr) { play(tab, n, psc, arr, 0); }
+int gendac_done(void) { return DMA2_C3DTCNT == 0; }
 
 void gendac_hold(void) { stop(); }
 

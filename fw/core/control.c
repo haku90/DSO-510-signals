@@ -45,14 +45,14 @@ static uint32_t gen_key(scope_state_t *s, int k, int t, int tap) {
 
 static uint8_t cyc(uint8_t v, int d, int n) { return (uint8_t)((v + n + d) % n); }
 
-/* Signal page. The wheel changes the selected row; pressing it on Text moves the cursor. */
+/* Signal page. The wheel changes the selected row; pressing it on a text field moves the cursor. */
 static uint32_t sig_key(scope_state_t *s, int k, int t, int tap) {
     sig_cfg_t *g = &s->sig;
     if (k == KEY_MODE && (t == KEV_SHORT || t == KEV_LONG)) { s->sig_open = 0; return CHG_SCREEN; }
-    if (k == KEY_UP && tap) { s->sig_item = cyc(s->sig_item, -1, SIG_ROWS); return CHG_GENPAGE; }
-    if (k == KEY_DOWN && tap) { s->sig_item = cyc(s->sig_item, 1, SIG_ROWS); return CHG_GENPAGE; }
-    if (k == KEY_WHEEL_PRESS && t == KEV_SHORT && s->sig_item == 6 && sig_has_text(g->sig)) {
-        s->sig_cur = cyc(s->sig_cur, 1, SIG_TEXT_MAX); return CHG_GENPAGE;
+    if (k == KEY_UP && tap) { s->sig_item = cyc(s->sig_item, -1, SIG_ROWS); s->sig_cur = 0; return CHG_GENPAGE; }
+    if (k == KEY_DOWN && tap) { s->sig_item = cyc(s->sig_item, 1, SIG_ROWS); s->sig_cur = 0; return CHG_GENPAGE; }
+    if (k == KEY_WHEEL_PRESS && t == KEV_SHORT && s->sig_item >= 6 && sig_has_field(g->sig, s->sig_item - 6)) {
+        s->sig_cur = (uint8_t)sig_field_next(g, s->sig_item - 6, s->sig_cur); return CHG_GENPAGE;
     }
     if ((k == KEY_WHEEL_L || k == KEY_WHEEL_R) && tap) {
         int d = k == KEY_WHEEL_R ? 1 : -1;
@@ -70,11 +70,9 @@ static uint32_t sig_key(scope_state_t *s, int k, int t, int tap) {
         }
         case 5: if (!sig_has_fault(g->sig)) return 0;
                 g->fault = cyc(g->fault, d, SIG_F_NUM); break;
-        default: {
-            if (!sig_has_text(g->sig)) return 0;
-            char *c = &g->text[s->sig_cur];
-            *c = (char)(32 + (*c - 32 + 95 + d) % 95); break;
-        }
+        default:
+            if (!sig_has_field(g->sig, s->sig_item - 6)) return 0;
+            sig_field_edit(g, s->sig_item - 6, s->sig_cur, d); break;
         }
         return CHG_GEN | CHG_GENPAGE | CHG_BARS;
     }

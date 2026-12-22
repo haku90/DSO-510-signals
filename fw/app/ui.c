@@ -120,39 +120,42 @@ void ui_draw_gen(const scope_state_t *s, uint32_t actual_mhz) {
 static int put_str(char *d, int k, const char *p, int max) { while (*p && k < max) d[k++] = *p++; d[k] = 0; return k; }
 
 void ui_draw_sig(const scope_state_t *s) {
-    static const char *labels[SIG_ROWS] = {"Output", "Signal", "Speed", "Line", "Level", "Fault", "Text"};
     const sig_cfg_t *g = &s->sig;
-    char v[SIG_ROWS][20], b[16];
+    const char *labels[6] = {"Output", "Signal", sig_opt_label(g->sig), sig_line_label(g->sig), "Level", "Fault"};
+    char v[6][20], b[24];
     put_str(v[0], 0, g->on ? "On" : "Off", 12);
     put_str(v[1], 0, sig_name(g->sig), 12);
-    int k = put_str(v[2], 0, fmt_u(b, sig_opt_value(g->sig, g->opt), 1), 12);
-    k = put_str(v[2], k, " ", 12);
-    put_str(v[2], k, sig_opt_unit(g->sig), 12);
+    put_str(v[2], 0, sig_opt_text(g->sig, g->opt, b), 12);
     put_str(v[3], 0, sig_line_name(g->sig, g->line), 12);
     fmt_dv(v[4], g->level_dv);
     put_str(v[5], 0, sig_fault_name(g->sig, g->fault), 12);
 
-    lcd_fill(6 * 8 - 4, 1 * 16 - 4, 28 * 8 + 8, 12 * 16 + 8, C_NAVY);
+    lcd_fill(6 * 8 - 4, 1 * 16 - 4, 28 * 8 + 8, 13 * 16 + 4, C_NAVY);
     lcd_text(6, 1, " SIGNALS        Mode=close  ", C_BLACK, C_CYAN);
     for (int i = 0; i < SIG_ROWS; i++) {
         uint16_t bg = i == s->sig_item ? C_GRAY : C_NAVY;
+        int row = 2 + i, f = i - 6;
         int dim = (i == 2 && sig_opts(g->sig) < 2) || (i == 3 && sig_lines(g->sig) < 2) ||
-                  (i == 5 && !sig_has_fault(g->sig)) || (i == 6 && !sig_has_text(g->sig));   /* nothing to choose */
+                  (i == 5 && !sig_has_fault(g->sig)) || (f >= 0 && !sig_has_field(g->sig, f));   /* nothing to choose */
         uint16_t fg = dim ? (bg == C_GRAY ? C_BLACK : C_GRAY) : C_YELLOW;
-        lcd_fill(6 * 8, (3 + i) * 16, 28 * 8, 16, bg);
-        lcd_text(7, 3 + i, labels[i], C_WHITE, bg);
-        if (i < 6) {
-            if (!dim) lcd_text(18, 3 + i, "<             >", C_CYAN, bg);
-            lcd_text(20, 3 + i, v[i], fg, bg);
-        } else if (dim) lcd_text(20, 3 + i, "-", fg, bg);
-        else for (int c = 0; c < SIG_TEXT_MAX; c++) {
-            char ch[2] = {g->text[c], 0};
-            int cur = i == s->sig_item && c == s->sig_cur;
-            lcd_text(17 + c, 3 + i, ch, cur ? C_BLACK : C_YELLOW, cur ? C_YELLOW : C_BLACK);
+        lcd_fill(6 * 8, row * 16, 28 * 8, 16, bg);
+        lcd_text(7, row, f >= 0 ? sig_field_label(g->sig, f) : labels[i], C_WHITE, bg);
+        if (f < 0) {
+            if (!dim) lcd_text(18, row, "<             >", C_CYAN, bg);
+            lcd_text(20, row, v[i], fg, bg);
+        } else if (dim) lcd_text(20, row, "-", fg, bg);
+        else {
+            char t[SIG_FIELD_MAX + 1];
+            int n = sig_field_text(g, f, t);
+            for (int c = 0; c < n; c++) {
+                char ch[2] = {t[c], 0};
+                int cur = i == s->sig_item && c == s->sig_cur;
+                lcd_text(33 - n + c, row, ch, cur ? C_BLACK : C_YELLOW, cur ? C_YELLOW : C_BLACK);
+            }
         }
     }
-    lcd_text(6, 11, sig_hint(g->sig), C_WHITE, C_NAVY);
-    lcd_text(6, 12, s->sig_item == 6 && sig_has_text(g->sig) ? "wheel: letter  press: next" : "repeats without end", C_GRAY, C_NAVY);
+    lcd_text(6, 12, sig_hint(g->sig), C_WHITE, C_NAVY);
+    lcd_text(6, 13, s->sig_item >= 6 && sig_has_field(g->sig, s->sig_item - 6) ? "wheel: change  press: next" : "repeats without end", C_GRAY, C_NAVY);
 }
 
 void ui_draw_bars(const scope_state_t *s, int uncal) {
@@ -164,10 +167,10 @@ void ui_draw_bars(const scope_state_t *s, int uncal) {
     c = lcd_text(c, 0, fmt_si(b, (float)tdiv_ns[s->tdiv] * 1e-9f, "s", 1), C_WHITE, C_BLACK);
     lcd_text(7, 0, s->run ? "RUN " : "STOP", C_BLACK, s->run ? C_GREEN : C_RED);
     if (s->ctl == CTL_GEN && s->sig.on) {
-        char l[24], t[12];
+        char l[24], t[24];
         int k = put_str(l, 0, sig_name(s->sig.sig), 9);
         k = put_str(l, k, " ", 16);
-        k = put_str(l, k, fmt_u(t, sig_opt_value(s->sig.sig, s->sig.opt), 1), 16);
+        k = put_str(l, k, sig_opt_text(s->sig.sig, s->sig.opt, t), 16);
         while (k < 16) l[k++] = ' ';
         l[k] = 0;
         lcd_text(12, 0, l, C_CYAN, C_BLACK);

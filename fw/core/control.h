@@ -9,7 +9,7 @@
 #define PLOT_COLS  300
 #define MENU_ITEMS 10
 #define GEN_ROWS   6
-#define SIG_ROWS   7
+#define SIG_ROWS   9
 #define AUTO_OFF_NUM 4
 
 enum { TRIG_AUTO = 0, TRIG_NORMAL, TRIG_SINGLE };
@@ -41,7 +41,7 @@ typedef struct {
     uint8_t auto_off;         /* index into auto_off_min */
     uint8_t gen_open, gen_item;   /* generator page open / selected row (0 Output, 1 Waveform, 2 Frequency, 3 Amplitude, 4 Offset, 5 Duty) */
     sig_cfg_t sig;            /* example signal; while sig.on it replaces the generator waveform */
-    uint8_t sig_open, sig_item, sig_cur;   /* signal page open / selected row (0 Output, 1 Signal, 2 Speed, 3 Line, 4 Level, 5 Fault, 6 Text) / text cursor */
+    uint8_t sig_open, sig_item, sig_cur;   /* signal page open / selected row (0 Output, 1 Signal, 2 Speed, 3 Line, 4 Level, 5 Fault, 6.. the SIG_FLD_* fields) / text cursor */
 } scope_state_t;
 
 extern const uint8_t auto_off_min[AUTO_OFF_NUM];   /* minutes; 0 = never */

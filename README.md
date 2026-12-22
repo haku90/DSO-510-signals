@@ -36,14 +36,16 @@ show exactly what the LCD shows, without the glare of a photo. Photos of the rea
 Settings menu (long-press Mode) -> **Signals** (press Up once: it is the last row). The generator output then plays
 a protocol frame or test signal in a loop instead of a waveform:
 
-UART (1200-115200 8N1), I2C, SPI, 1-Wire, CAN (logic level), DMX512, IR remote (NEC), servo PWM, ECG, noise.
+UART (1200-115200 8N1), I2C, SPI, 1-Wire, CAN (logic level), DMX512, servo PWM, ECG, noise,
+IR remotes (NEC, Samsung, RC5; receiver output or carrier for an LED driver), 433 MHz fixed codes (EV1527/PT2262, HT12E),
+APRS position packets (AFSK 1200) and GPS NMEA (GGA + RMC, running clock) with your own call sign, code and position.
 
 Each has a speed, a wire (one output, so SCL *or* SDA), a high level of 0.5-3.1 V and a **fault**: noise, glitches, or
 a protocol error such as a missing stop bit, NACK or bad CRC. UART, I2C, SPI and CAN carry your own text. Changing
 anything on the Generator page hands the output back to the generator. In the "Gen" control mode the wheel changes
 the speed and Up/Down the signal. Levels are 0-3.1 V logic: this is not RS-232, RS-485 or a differential CAN bus.
 
-Code: `fw/core/signals.c`; `tests/test_signals.c` decodes every frame back. **Not yet run on a real scope.**
+Code: `fw/core/signals.c`; `tests/test_signals.c` decodes every frame back. Runs on a DSO-510; the signals are checked by decoders on the PC, not yet with instruments.
 
 ## Installing
 
