@@ -40,23 +40,42 @@ static const sig_info_t info[SIG_NUM] = {
                      .bad = "Bad FCS", .hint = "audio for a radio mic input", .id = "Call", .pos = 1, .optl = "Every"},
     [SIG_RF]      = {"RF remote", "us", {250, 320, 350, 500}, 4, 2, {"1527/2262", "HT12E"}, 2, RF_1527, 0,
                      .bad = "Bad timing", .hint = "data for a 433 MHz module", .id = "Code", .optl = "Pulse", .linel = "Type"},
+    [SIG_CTCSS]   = {"CTCSS", "Hz", {0}, 50, 12, {"Tone"}, 1, 0, 0,
+                     .bad = "1.5 % off", .hint = "sub-audible tone for a mic", .optl = "Tone"},
+    [SIG_CUSTOM]  = {"Custom", "", {0}, 1, 0, {"OUT"}, 1, 0, 0,
+                     .bad = "-", .hint = "sent from the Mac (studio)", .optl = "Source", .optn = {"from Mac"}},
     [SIG_GPS]     = {"GPS NMEA", "bd", {4800, 9600, 38400, 115200}, 4, 1, {"TX"}, 1, 0, 0,
                      .bad = "No fix", .hint = "GGA + RMC every second", .pos = 1},
+};
+
+/* EIA standard tones, tenths of a hertz */
+static const uint16_t ctcss[50] = {
+    670, 693, 719, 744, 770, 797, 825, 854, 885, 915, 948, 974, 1000, 1035, 1072, 1109, 1148, 1188, 1230, 1273,
+    1318, 1365, 1413, 1462, 1514, 1567, 1598, 1622, 1655, 1679, 1713, 1738, 1773, 1799, 1835, 1862, 1899, 1928, 1966, 1995,
+    2035, 2065, 2107, 2181, 2257, 2291, 2336, 2418, 2503, 2541,
 };
 
 static int sigi(int s) { return s >= 0 && s < SIG_NUM ? s : SIG_UART; }
 const char *sig_name(int s) { return s >= 0 && s < SIG_NUM ? info[s].name : "?"; }
 int sig_opts(int s) { return info[sigi(s)].nopt; }
-uint32_t sig_opt_value(int s, int o) { const sig_info_t *i = &info[sigi(s)]; return i->val[o >= 0 && o < i->nopt ? o : i->def_opt]; }
+uint32_t sig_opt_value(int s, int o) {
+    const sig_info_t *i = &info[sigi(s)];
+    o = o >= 0 && o < i->nopt ? o : i->def_opt;
+    return sigi(s) == SIG_CTCSS ? ctcss[o] : i->val[o];
+}
 static int add_str(char *d, int k, const char *p) { while (*p) d[k++] = *p++; d[k] = 0; return k; }
 const char *sig_opt_text(int s, int o, char *b) {
     const sig_info_t *i = &info[sigi(s)];
     if (o < 0 || o >= i->nopt) o = i->def_opt;
     if (i->optn[0]) return i->optn[o];
-    int k = 0;
+    uint32_t v = sig_opt_value(s, o);
+    int k = 0, tenths = sigi(s) == SIG_CTCSS;
     uint32_t p = 1;
-    while (i->val[o] / p >= 10u) p *= 10u;
-    for (; p; p /= 10u) b[k++] = (char)('0' + i->val[o] / p % 10u);
+    while (v / p >= 10u) p *= 10u;
+    for (; p; p /= 10u) {
+        if (tenths && p == 1u) b[k++] = '.';
+        b[k++] = (char)('0' + v / p % 10u);
+    }
     b[k++] = ' ';
     add_str(b, k, i->unit);
     return b;
@@ -65,11 +84,11 @@ const char *sig_opt_label(int s) { const char *l = info[sigi(s)].optl; return l 
 const char *sig_line_label(int s) { const char *l = info[sigi(s)].linel; return l ? l : "Line"; }
 int sig_lines(int s) { return info[sigi(s)].nline; }
 const char *sig_line_name(int s, int l) { const sig_info_t *i = &info[sigi(s)]; return i->line[l >= 0 && l < i->nline ? l : 0]; }
-int sig_has_fault(int s) { return sigi(s) != SIG_NOISE; }
+int sig_has_fault(int s) { return sigi(s) != SIG_NOISE && sigi(s) != SIG_CUSTOM; }
 uint32_t sig_view(const sig_cfg_t *c) {
     static const uint16_t v[SIG_NUM] = {
         [SIG_UART] = 480, [SIG_I2C] = 560, [SIG_SPI] = 480, [SIG_ONEWIRE] = 616, [SIG_CAN] = 640, [SIG_DMX] = 420,
-        [SIG_NOISE] = 320, [SIG_APRS] = 440, [SIG_GPS] = 240,
+        [SIG_NOISE] = 320, [SIG_APRS] = 440, [SIG_GPS] = 240, [SIG_CTCSS] = 0,
     };
     uint32_t n = c->sig < SIG_NUM ? v[c->sig] : 0;
     return n ? n : SIG_N_MAX;                          /* the rest: all of it */
@@ -523,6 +542,25 @@ static void mk_aprs(wr_t *w, const sig_cfg_t *c) {
     if (w->n < w->max) w->out[w->n++] = w->hi / 2; else w->over = 1;   /* rest level until the next packet */
 }
 
+/* CTCSS: a whole number of periods (two) at a rate the timer hits almost exactly */
+static void mk_ctcss(wr_t *w, const sig_cfg_t *c, sig_plan_t *p) {
+    uint32_t f10 = sig_opt_value(SIG_CTCSS, c->opt);
+    if (c->fault == SIG_F_BAD) f10 = f10 * 1015u / 1000u;
+    uint32_t best = 0, bdiv = 0;
+    uint64_t berr = ~0ull;
+    for (uint32_t n = 400; n <= 1000; n++) {           /* samples per period */
+        uint64_t den = (uint64_t)f10 * n, num = (uint64_t)GEN_TIMER_HZ * 10u;
+        uint32_t div = (uint32_t)((num + den / 2u) / den);
+        if (div < GEN_MIN_DIV) continue;
+        uint64_t got = (uint64_t)div * den, err = got > num ? got - num : num - got;
+        if (err < berr) { berr = err; best = n; bdiv = div; }
+    }
+    if (2u * best > w->max) { w->over = 1; return; }
+    for (uint32_t i = 0; i < 2u * best; i++)
+        w->out[w->n++] = (uint16_t)(sin01((float)(i % best) / (float)best) * (float)w->hi + 0.5f);
+    plan_div(p, bdiv);
+}
+
 #define NOISE_N 4096u
 static uint32_t rnd(uint32_t *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
 
@@ -563,6 +601,8 @@ uint32_t sig_build(const sig_cfg_t *cfg, uint32_t seq, uint16_t *out, uint32_t m
     case SIG_IR:      mk_ir(&w, &c, p);   break;
     case SIG_RF:      mk_rf(&w, &c);      plan_div(p, v * 60u); break;    /* a quarter of the pulse unit */
     case SIG_APRS:    mk_aprs(&w, &c);    plan_rate(p, AFSK_HZ); p->every_ms = (uint16_t)(v * 1000u); break;
+    case SIG_CTCSS:   mk_ctcss(&w, &c, p); break;
+    case SIG_CUSTOM:  w.over = 1; break;        /* not rendered here: the table comes from the computer */
     case SIG_GPS:     mk_gps(&w, &c, seq); plan_rate(p, v * 4u); p->every_ms = 1000; break;
     case SIG_SERVO: {                                                     /* 10 us, 20 ms period */
         uint32_t us = c.fault == SIG_F_BAD ? 2700u : v;

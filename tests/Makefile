@@ -4,7 +4,7 @@ CFLAGS  = -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O1 -g $(INC) -DFF_US
 SRCS    = $(wildcard *.c) $(wildcard ../fw/core/*.c) $(wildcard ../fw/storage/*.c)
 HDRS    = $(wildcard *.h) $(wildcard ../fw/core/*.h) $(wildcard ../fw/storage/*.h) ../fw/common/spiflash.h
 
-run: build/tests
+run: build/tests build/stream_host
 	./build/tests
 
 test: run
@@ -26,3 +26,8 @@ clean:
 	rm -rf build
 
 .PHONY: run test vectors clean
+
+# The scope's USB command code (fw/app/stream.c) on the PC, for tools/tests/test_studio.py
+build/stream_host: host/stream_host.c ../fw/app/stream.c ../fw/app/stream.h $(HDRS) | build
+	$(CC) -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O1 -g -Ihost/shim -I../fw/app $(INC) host/stream_host.c ../fw/app/stream.c \
+		../fw/core/stream_proto.c ../fw/core/bytefifo.c ../fw/core/logger.c ../fw/core/signals.c ../fw/core/gen.c ../fw/core/csv.c ../fw/core/fmt.c -lm -o $@

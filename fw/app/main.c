@@ -75,11 +75,23 @@ static uint16_t sig_tab[SIG_N_MAX];      /* example signal, also played by DMA *
 
 static uint16_t sig_every;                 /* ms between repeats of a signal that is not a plain loop; 0 = loop */
 static uint32_t sig_next, sig_seq, sig_n;
+static uint32_t custom_n, custom_rate, custom_next_n;   /* table sent from the computer, kept in sig_tab */
+static uint8_t custom_loading;             /* sig_tab is being filled from the host */
+static uint32_t remote_chg;                /* CHG_* from host commands, merged into the main loop */
 
 static void sig_play(void) {
     sig_plan_t sp;
     sig_every = 0;
+    if (custom_loading) return;           /* the table belongs to the upload */
     gendac_hold();                        /* DMA must not read the table while it is rewritten */
+    if (st.sig.sig == SIG_CUSTOM) {
+        if (!custom_n) { gendac_off(); return; }
+        uint32_t div = (240000000u + custom_rate / 2u) / custom_rate, ps = (div + 65535u) / 65536u;
+        gendac_load(sig_tab, (uint16_t)custom_n, (uint16_t)(ps - 1u), (uint16_t)((div + ps / 2u) / ps - 1u));
+        sig_n = custom_n;
+        return;
+    }
+    custom_n = 0;                         /* the custom table is overwritten */
     if (!sig_build(&st.sig, sig_seq, sig_tab, SIG_N_MAX, &sp)) { gendac_off(); return; }
     sig_every = sp.every_ms; sig_n = sp.n;
     if (sig_every) gendac_once(sig_tab, sp.n, sp.psc, sp.arr);
@@ -187,7 +199,8 @@ static int capture_blocking(void) {
 /* The pages preview the table that is playing; one that is not playing is rendered here first. */
 static void draw_sig_page(void) {
     sig_plan_t sp;
-    if (!st.sig.on) sig_n = sig_build(&st.sig, 0, sig_tab, SIG_N_MAX, &sp);
+    if (st.sig.sig == SIG_CUSTOM) sig_n = custom_n;           /* the table stays as it came */
+    else if (!st.sig.on && !custom_loading) { custom_n = 0; sig_n = sig_build(&st.sig, 0, sig_tab, SIG_N_MAX, &sp); }
     ui_draw_sig(&st, sig_tab, sig_n);
 }
 static void draw_gen_page(void) {
@@ -510,7 +523,51 @@ static void hook_log_stop(void) {
     redraw_all();
 }
 
-static const stream_hooks_t hooks = {hook_log_start, hook_log_stop};
+static int hook_sig_set(const uint8_t *b) {
+    sig_cfg_t c = st.sig;
+    if (!sig_unpack(b, &c)) return -1;
+    if (c.sig == SIG_CUSTOM && !custom_n) c.on = 0;
+    st.sig = c;
+    remote_chg |= CHG_GEN | CHG_BARS | (st.sig_open ? CHG_GENPAGE : 0);
+    return 0;
+}
+
+static uint16_t *hook_wave_begin(uint32_t n, uint32_t rate) {
+    if (n < 2 || n > SIG_N_MAX || rate < 1 || rate > 1000000u) return 0;
+    gendac_hold();                        /* the table is about to be overwritten */
+    custom_n = 0; custom_rate = rate; custom_next_n = n; custom_loading = 1;
+    sig_every = 0;
+    return sig_tab;
+}
+
+static void hook_wave_end(int ok) {
+    custom_loading = 0;
+    if (ok) { st.sig.sig = SIG_CUSTOM; st.sig.opt = 0; st.sig.line = 0; st.sig.on = 1; custom_n = custom_next_n; }
+    remote_chg |= CHG_GEN | CHG_BARS | (st.sig_open ? CHG_GENPAGE : 0);
+}
+
+static int hook_gen_set(const uint32_t *a) {
+    if (a[1] >= GEN_NUM_WAVES || a[2] > 50000u || a[3] > 255u || a[4] > 255u || a[5] > 255u || a[6] > 255u) return -1;
+    gen_cfg_t g = st.gen;
+    g.on = a[0] ? 1 : 0; g.wave = (uint8_t)a[1]; g.freq_hz = a[2]; g.amp_dv = (uint8_t)a[3];
+    g.offset_dv = (uint8_t)a[4]; g.duty_pct = (uint8_t)a[5]; g.dc_dv = (uint8_t)a[6];
+    gen_clamp(&g);
+    st.gen = g; st.sig.on = 0;
+    remote_chg |= CHG_GEN | CHG_BARS | (st.gen_open || st.sig_open ? CHG_GENPAGE : 0);
+    return 0;
+}
+
+_Static_assert(SIG_BLOCK_LEN + 12u == SP_STATE_LEN, "STATE packet layout");
+static void hook_state(uint8_t *o) {
+    sig_pack(o, &st.sig);
+    uint8_t *g = o + SIG_BLOCK_LEN;
+    g[0] = st.gen.on; g[1] = st.gen.wave; g[2] = st.gen.fine; g[3] = st.gen.duty_pct;
+    g[4] = st.gen.amp_dv; g[5] = st.gen.offset_dv; g[6] = st.gen.dc_dv;
+    for (int i = 0; i < 4; i++) g[7 + i] = (uint8_t)(st.gen.freq_hz >> (8 * i));
+    g[11] = (uint8_t)(custom_n > 0);
+}
+
+static const stream_hooks_t hooks = {hook_log_start, hook_log_stop, hook_sig_set, hook_wave_begin, hook_wave_end, hook_gen_set, hook_state};
 
 /* Take the newest completed ring half (if any) into the stage. */
 static void log_take_half(void) {
@@ -638,6 +695,7 @@ int main(void) {
         }
         uint32_t chg = 0;
         for (int i = 0; i < ne; i++) chg |= control_handle(&st, ev[i]);
+        chg |= remote_chg; remote_chg = 0;
 
         if (chg & ACT_POWEROFF) power_down();
         if (chg & CHG_TIME) { adc_abort(); armed = 0;

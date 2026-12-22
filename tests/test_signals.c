@@ -5,6 +5,7 @@
 #include "control.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 static uint16_t tab[SIG_N_MAX], tab2[SIG_N_MAX];
 static sig_plan_t P;
@@ -379,7 +380,7 @@ static void t_analogue(void) {
 static void t_limits(void) {                           /* everything fits, at every setting, and stays inside the level */
     sig_cfg_t c;
     uint32_t longest = 0;
-    for (int s = 0; s < SIG_NUM; s++) for (int o = 0; o < sig_opts(s); o++) for (int l = 0; l < sig_lines(s); l++)
+    for (int s = 0; s < SIG_NUM; s++) for (int o = 0; o < sig_opts(s) && s != SIG_CUSTOM; o++) for (int l = 0; l < sig_lines(s); l++)
         for (int f = 0; f < SIG_F_NUM; f++) for (int lv = SIG_LEVEL_MIN; lv <= SIG_LEVEL_MAX; lv += 13) {
             sig_defaults(&c); sig_select(&c, s); memset(c.text, '~', 16); memset(c.call, 'Z', 9);
             c.opt = (uint8_t)o; c.line = (uint8_t)l; c.fault = (uint8_t)f; c.level_dv = (uint8_t)lv;
@@ -448,6 +449,68 @@ static void t_menu(void) {
     s.gen_open = 1; s.gen_item = 2; key(&s, KEY_WHEEL_R); CHECK_EQ(s.sig.on, 0); CHECK(s.gen.freq_hz != f);
 }
 
+#include "stream_proto.h"
+static void t_proto(void) {
+    uint32_t a[SP_ARGS]; int n;
+    CHECK_EQ(sp_parse_args("STATE?", a, &n), SP_CMD_STATE); CHECK_EQ(sp_parse_args("SIG", a, &n), SP_CMD_SIG);
+    CHECK_EQ(sp_parse_args("WAVE 4096 100000", a, &n), SP_CMD_WAVE); CHECK_EQ(n, 2); CHECK_EQ(a[0], 4096); CHECK_EQ(a[1], 100000);
+    CHECK_EQ(sp_parse_args("GEN 1 0 1000 20 15 50 7", a, &n), SP_CMD_GEN); CHECK_EQ(n, 7); CHECK_EQ(a[2], 1000); CHECK_EQ(a[6], 7);
+    CHECK_EQ(sp_parse_args("WAVE 1", a, &n), SP_CMD_BAD); CHECK_EQ(sp_parse_args("WAVE 1 2 3", a, &n), SP_CMD_BAD);
+    CHECK_EQ(sp_parse_args("WAVE x 2", a, &n), SP_CMD_BAD); CHECK_EQ(sp_parse_args("GEN 1 2", a, &n), SP_CMD_BAD);
+    CHECK_EQ(sp_parse_args("WAVE  1 2", a, &n), SP_CMD_BAD); CHECK_EQ(sp_parse_args("SIGX", a, &n), SP_CMD_BAD);
+    CHECK_EQ(sp_parse_args("LOG 1000", a, &n), SP_CMD_LOG); CHECK_EQ(a[0], 1000);   /* old commands still work */
+    CHECK_EQ(sp_parse_args("INFO?", a, &n), SP_CMD_INFO); CHECK_EQ(sp_parse_args("", a, &n), SP_CMD_NONE);
+    CHECK_EQ(sp_parse_args("WAVE 999999999999 1", a, &n), SP_CMD_BAD);
+}
+
+static void t_ctcss(void) {
+    sig_cfg_t c; char b[24]; sig_defaults(&c); sig_select(&c, SIG_CTCSS);
+    CHECK_EQ(sig_opts(SIG_CTCSS), 50); CHECK_STR(sig_opt_text(SIG_CTCSS, 0, b), "67.0 Hz"); CHECK_STR(sig_opt_text(SIG_CTCSS, 8, b), "88.5 Hz");
+    for (int o = 0; o < 50; o++) for (int bad = 0; bad < 2; bad++) {
+        c.opt = (uint8_t)o; c.fault = bad ? SIG_F_BAD : 0; build(&c);
+        double want = (bad ? sig_opt_value(SIG_CTCSS, o) * 1015 / 1000 : sig_opt_value(SIG_CTCSS, o)) / 10.0, got = 2 * rate() / N;
+        CHECK(fabs(got / want - 1) < 2e-4);                                    /* decoders need about 0.5 % */
+        CHECK(abs((int)tab[0] - (int)tab[N - 1]) < 60);                         /* the loop closes smoothly */
+        if (o > 0) CHECK(sig_opt_value(SIG_CTCSS, o) > sig_opt_value(SIG_CTCSS, o - 1));
+    }
+    sig_select(&c, SIG_CUSTOM); CHECK_EQ(sig_build(&c, 0, tab, SIG_N_MAX, &P), 0); CHECK_EQ(sig_has_fault(SIG_CUSTOM), 0);
+}
+
+/* The computer packs the same block (tools/studio.py): pin it as a vector. */
+static void t_block_vector(void) {
+    sig_cfg_t c; uint8_t o[SIG_BLOCK_LEN];
+    memset(&c, 0, sizeof c); sig_defaults(&c); sig_select(&c, SIG_APRS);
+    c.on = 1; c.opt = 2; c.level_dv = 25; c.fault = SIG_F_GLITCH; memcpy(c.call, "SP5ABC-9 ", 10); memcpy(c.text, "Hello studio    ", 17);
+    c.lat_e4 = -123456; c.lon_e4 = 1799999; c.rf_code = 0xABCDEF; c.ir_code = 0x1234;
+    sig_pack(o, &c);
+    if (getenv("WRITE_VECTORS")) { FILE *f = fopen("vectors/sigblock.bin", "wb"); CHECK(f != 0); if (f) { fwrite(o, 1, sizeof o, f); fclose(f); } return; }
+    uint8_t r[SIG_BLOCK_LEN + 1]; FILE *f = fopen("vectors/sigblock.bin", "rb"); CHECK(f != 0); if (!f) return;
+    CHECK_EQ(fread(r, 1, sizeof r, f), SIG_BLOCK_LEN); fclose(f); CHECK(memcmp(r, o, SIG_BLOCK_LEN) == 0);
+}
+
+/* What the computer needs to show the same choices as the scope: written as JSON for tools/studio.py. */
+static void t_catalog(void) {
+    if (!getenv("WRITE_VECTORS")) return;
+    FILE *f = fopen("../tools/signals.json", "w"); CHECK(f != 0); if (!f) return;
+    char b[24], t[SIG_FIELD_MAX + 1];
+    fprintf(f, "{\"block_len\": %u, \"level_min\": %d, \"level_max\": %d, \"faults\": [\"None\", \"Noise\", \"Glitches\", \"Bad\"],\n \"signals\": [\n", SIG_BLOCK_LEN, SIG_LEVEL_MIN, SIG_LEVEL_MAX);
+    for (int s = 0; s < SIG_NUM; s++) {
+        sig_cfg_t c; sig_defaults(&c); sig_select(&c, s);
+        fprintf(f, "  {\"id\": %d, \"name\": \"%s\", \"hint\": \"%s\", \"opt_label\": \"%s\", \"line_label\": \"%s\", \"def_opt\": %d, \"def_line\": %d, \"opts\": [",
+                s, sig_name(s), sig_hint(s), sig_opt_label(s), sig_line_label(s), c.opt, c.line);
+        for (int o = 0; o < sig_opts(s); o++) fprintf(f, "%s\"%s\"", o ? ", " : "", sig_opt_text(s, o, b));
+        fprintf(f, "], \"lines\": [");
+        for (int l = 0; l < sig_lines(s); l++) fprintf(f, "%s\"%s\"", l ? ", " : "", sig_line_name(s, l));
+        fprintf(f, "], \"fault\": %s, \"bad\": \"%s\", \"fields\": [", sig_has_fault(s) ? "true" : "false", sig_fault_name(s, SIG_F_BAD));
+        int k = 0;
+        for (int fl = 0; fl < SIG_FLD_NUM; fl++) if (sig_has_field(s, fl)) { sig_field_text(&c, fl, t); fprintf(f, "%s[%d, \"%s\"]", k++ ? ", " : "", fl, sig_field_label(s, fl)); }
+        fprintf(f, "]}%s\n", s + 1 < SIG_NUM ? "," : "");
+    }
+    fprintf(f, " ]}\n");
+    fclose(f);
+}
+
 void test_signals(void) {
+    t_proto(); t_ctcss(); t_block_vector(); t_catalog();
     t_uart(); t_i2c(); t_spi(); t_onewire(); t_can(); t_dmx(); t_ir(); t_rf(); t_gps(); t_aprs(); t_fields(); t_analogue(); t_limits(); t_store(); t_menu();
 }

@@ -2,6 +2,7 @@
 #include "stream_proto.h"
 #include "logger.h"
 #include "usbd.h"
+#include "board.h"
 
 static const stream_hooks_t *hk;
 static stream_mode_t mode;
@@ -10,6 +11,14 @@ static sp_line_t line;
 static logger_t lg;
 static uint8_t meta_buf[SP_LOGMETA_LEN];
 static uint8_t meta_pending;
+#include "signals.h"
+/* binary data that follows SIG or WAVE */
+static uint8_t bin_kind;                  /* 0 none, 1 SIG block, 2 WAVE samples */
+static uint32_t bin_need, bin_got;
+static uint8_t bin_blk[SIG_BLOCK_LEN], bin_crc[2];
+static uint16_t *bin_dst;
+static uint16_t bin_sum;
+static uint32_t bin_t0;
 
 static int port_open(void) { return usbd_cdc_open() && usbd_configured(); }   /* a pulled cable only suspends */
 
@@ -81,22 +90,66 @@ static void command(sp_cmd_t c, uint32_t arg) {
         send_text(SP_OK, line.buf);                  /* echo "LOG <rate>" */
         break;
     case SP_CMD_BAD: send_text(SP_ERR, "unknown command"); break;
+    case SP_CMD_STATE: { uint8_t b[SP_STATE_LEN]; hk->state(b); reply(SP_STATE, b, SP_STATE_LEN); send_text(SP_OK, "STATE?"); break; }
+    case SP_CMD_SIG: bin_kind = 1; bin_need = SIG_BLOCK_LEN; bin_got = 0; bin_t0 = millis(); break;
     default: break;
     }
 }
 
+static void command_args(sp_cmd_t c, const uint32_t *a) {
+    if (c == SP_CMD_GEN) { send_text(hk->gen_set(a) ? SP_ERR : SP_OK, "GEN"); return; }
+    if (c == SP_CMD_WAVE) {
+        bin_dst = hk->wave_begin(a[0], a[1]);
+        if (!bin_dst) { send_text(SP_ERR, "bad wave"); return; }
+        bin_kind = 2; bin_need = a[0] * 2u + 2u; bin_got = 0; bin_sum = 0xFFFF; bin_t0 = millis();
+    }
+}
+
+/* One received byte of a SIG block or WAVE data; answers when the last one is in. */
+static void bin_byte(uint8_t c) {
+    if (bin_kind == 1) bin_blk[bin_got] = c;
+    else if (bin_got + 2u < bin_need) {
+        bin_sum = sp_crc16(bin_sum, &c, 1);
+        uint8_t *d = (uint8_t *)bin_dst;
+        d[bin_got] = c;                                 /* little-endian u16, as the MCU stores it */
+    } else bin_crc[bin_got + 2u - bin_need] = c;
+    if (++bin_got < bin_need) return;
+    if (bin_kind == 1) send_text(hk->sig_set(bin_blk) ? SP_ERR : SP_OK, "SIG");
+    else {
+        int ok = (uint16_t)(bin_crc[0] | bin_crc[1] << 8) == bin_sum;
+        if (ok) for (uint32_t i = 0; i + 2u < bin_need; i += 2u) if (bin_dst[i / 2u] > 4095u) ok = 0;
+        hk->wave_end(ok);
+        send_text(ok ? SP_OK : SP_ERR, ok ? "WAVE" : "bad wave data");
+    }
+    bin_kind = 0;
+}
+
 void stream_poll(void) {
     int open = port_open();
-    if (!open && was_open) { leave_log(); mode = STREAM_IDLE; line.n = 0; line.overflow = 0; rq_n = 0; }
+    if (!open && was_open) {
+        leave_log(); mode = STREAM_IDLE; line.n = 0; line.overflow = 0; rq_n = 0;
+        if (bin_kind == 2) hk->wave_end(0);
+        bin_kind = 0;
+    }
     if (open && !was_open) { rq_n = 0; send_info(); }   /* a new session starts with INFO */
     was_open = (uint8_t)open;
     if (!open) return;
     replies_flush();
     uint8_t c;
-    for (int k = 0; k < 64 && REPLY_N - rq_n >= 3 && usbd_cdc_read(&c, 1) == 1; k++) {
+    if (bin_kind && millis() - bin_t0 > 3000u) {         /* the host stopped half way */
+        if (bin_kind == 2) hk->wave_end(0);
+        bin_kind = 0;
+        send_text(SP_ERR, "timeout");
+    }
+    /* binary data is read in bigger bites: an 8 KB wave must not take hundreds of main-loop passes */
+    for (int k = 0; k < (bin_kind ? 4096 : 64) && REPLY_N - rq_n >= 3 && usbd_cdc_read(&c, 1) == 1; k++) {
+        if (bin_kind) { bin_byte(c); continue; }
         if (!sp_line_feed(&line, c)) continue;
-        uint32_t arg;
-        command(sp_parse(line.buf, &arg), arg);
+        uint32_t a[SP_ARGS];
+        int na;
+        sp_cmd_t cmd = sp_parse_args(line.buf, a, &na);
+        if (cmd == SP_CMD_WAVE || cmd == SP_CMD_GEN) command_args(cmd, a);
+        else command(cmd, a[0]);
     }
 }
 

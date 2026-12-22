@@ -96,6 +96,30 @@ int sp_line_feed(sp_line_t *l, uint8_t c) {
 
 static int eq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
+/* "<word> <n> <n>..." -> number of numbers, -1 if s does not start with word or a number is malformed */
+static int words(const char *s, const char *w, uint32_t *a, int max) {
+    while (*w) if (*s++ != *w++) return -1;
+    int n = 0;
+    while (*s) {
+        if (*s++ != ' ' || n == max || *s < '0' || *s > '9') return -1;
+        uint32_t v = 0;
+        for (; *s >= '0' && *s <= '9'; s++) { if (v > 100000000u) return -1; v = v * 10u + (uint32_t)(*s - '0'); }
+        a[n++] = v;
+    }
+    return n;
+}
+
+sp_cmd_t sp_parse_args(const char *s, uint32_t *a, int *nargs) {
+    *nargs = 0;
+    if (eq(s, "STATE?")) return SP_CMD_STATE;
+    if (eq(s, "SIG")) return SP_CMD_SIG;
+    int n;
+    if ((n = words(s, "WAVE", a, SP_ARGS)) == 2) { *nargs = n; return SP_CMD_WAVE; }
+    if ((n = words(s, "GEN", a, SP_ARGS)) == 7) { *nargs = n; return SP_CMD_GEN; }
+    if (s[0] == 'W' || (s[0] == 'G' && s[1] == 'E')) return SP_CMD_BAD;
+    return sp_parse(s, a);
+}
+
 sp_cmd_t sp_parse(const char *s, uint32_t *arg) {
     *arg = 0;
     if (!s[0]) return SP_CMD_NONE;

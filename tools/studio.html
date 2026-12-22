@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DSO-510 Signal Studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0b1118; --card:#131c28; --line:#26354a; --text:#e8eef4; --muted:#8a9aac; --accent:#00d0f0; --trace:#ffd628; --ok:#38d068; --bad:#f04848; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:12px 20px; border-bottom:1px solid var(--line); background:#101824; position:sticky; top:0; z-index:2; }
+  header h1 { font-size:16px; margin:0; font-weight:600; letter-spacing:.3px; }
+  header h1 span { color:var(--accent); }
+  .pill { padding:2px 10px; border-radius:20px; font-size:12px; font-weight:600; background:var(--line); color:var(--muted); }
+  .pill.on { background:var(--ok); color:#06120a; } .pill.err { background:var(--bad); color:#fff; }
+  #status { color:var(--muted); font-size:13px; margin-left:auto; }
+  main { display:grid; grid-template-columns: minmax(320px, 420px) 1fr; gap:16px; padding:16px 20px; max-width:1400px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  section h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:1px; color:var(--accent); font-weight:600; display:flex; align-items:center; gap:8px; }
+  .row { display:grid; grid-template-columns: 110px 1fr; align-items:center; gap:8px; margin:7px 0; }
+  .row label { color:var(--muted); }
+  input, select, textarea, button { font:inherit; color:var(--text); background:#0b1320; border:1px solid var(--line); border-radius:6px; padding:6px 8px; width:100%; }
+  input[type=range] { padding:0; }
+  input:focus, select:focus, textarea:focus { outline:1px solid var(--accent); }
+  textarea { font-family: ui-monospace, Menlo, monospace; font-size:12.5px; min-height:64px; }
+  button { cursor:pointer; background:#183048; border-color:#24506e; font-weight:600; width:auto; padding:7px 14px; }
+  button.go { background:var(--accent); color:#04141a; border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .actions { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; align-items:center; }
+  .hint { color:var(--muted); font-size:12.5px; }
+  .tabs { display:flex; gap:4px; margin-bottom:10px; flex-wrap:wrap; }
+  .tabs button { background:transparent; border-color:var(--line); color:var(--muted); font-weight:500; }
+  .tabs button.sel { border-color:var(--accent); color:var(--accent); }
+  canvas { width:100%; background:#060a10; border:1px solid var(--line); border-radius:6px; display:block; }
+  #draw { cursor:crosshair; touch-action:none; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px 16px; }
+  .msg { font-size:13px; } .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
+  .val { color:var(--trace); font-variant-numeric: tabular-nums; }
+  .switch { display:flex; gap:6px; } .switch button.sel { background:var(--ok); color:#06120a; border-color:var(--ok); }
+  .switch button.sel.off { background:#3a4656; color:var(--text); border-color:#3a4656; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DSO-510 <span>Signal Studio</span></h1>
+  <span id="conn" class="pill">…</span>
+  <span id="playing" class="pill">output off</span>
+  <span id="status"></span>
+</header>
+<main>
+  <div style="display:flex; flex-direction:column; gap:16px">
+    <section>
+      <h2>Signal</h2>
+      <div class="row"><label>Output</label><div class="switch"><button id="sOn">On</button><button id="sOff" class="sel off">Off</button></div></div>
+      <div class="row"><label>Signal</label><select id="sSig"></select></div>
+      <div class="row"><label id="lOpt">Speed</label><select id="sOpt"></select></div>
+      <div class="row" id="rLine"><label id="lLine">Line</label><select id="sLine"></select></div>
+      <div class="row"><label>Level</label><div><input id="sLevel" type="range" min="5" max="31"> <span class="val" id="vLevel"></span></div></div>
+      <div class="row" id="rFault"><label>Fault</label><select id="sFault"></select></div>
+      <div class="row" id="rText"><label>Text</label><input id="sText" maxlength="16"></div>
+      <div class="row" id="rCall"><label>Call sign</label><input id="sCall" maxlength="9" placeholder="SP5ABC-9"></div>
+      <div class="row" id="rCode"><label>Code (hex)</label><input id="sCode" maxlength="6"></div>
+      <div class="row" id="rPos"><label>Position</label><div class="grid2"><input id="sLat" type="number" step="0.0001" min="-90" max="90" title="latitude, north +"><input id="sLon" type="number" step="0.0001" min="-180" max="180" title="longitude, east +"></div></div>
+      <div class="hint" id="sHint"></div>
+      <div class="actions"><button class="go" id="sSend">Send to scope</button><span class="msg" id="sMsg"></span></div>
+    </section>
+    <section>
+      <h2>Generator</h2>
+      <div class="row"><label>Waveform</label><select id="gWave"></select></div>
+      <div class="row"><label>Frequency</label><input id="gFreq" type="number" min="1" max="50000" value="1000"></div>
+      <div class="row"><label>Amplitude</label><div><input id="gAmp" type="range" min="1" max="30" value="20"> <span class="val" id="vAmp"></span></div></div>
+      <div class="row"><label>Offset</label><div><input id="gOff" type="range" min="0" max="31" value="15"> <span class="val" id="vOff"></span></div></div>
+      <div class="row"><label>Duty</label><div><input id="gDuty" type="range" min="1" max="99" value="50"> <span class="val" id="vDuty"></span></div></div>
+      <div class="row"><label>DC level</label><div><input id="gDc" type="range" min="0" max="31" value="15"> <span class="val" id="vDc"></span></div></div>
+      <div class="actions"><button class="go" id="gSend">Generator on</button><button id="gStop">Off</button><span class="msg" id="gMsg"></span></div>
+    </section>
+  </div>
+  <section>
+    <h2>Your own waveform</h2>
+    <div class="tabs" id="tabs">
+      <button data-t="preset" class="sel">Presets</button><button data-t="formula">Formula</button><button data-t="draw">Draw</button><button data-t="csv">CSV file</button>
+    </div>
+    <div id="t-preset"><div class="row"><label>Preset</label><select id="preset"></select></div></div>
+    <div id="t-formula" hidden>
+      <div class="hint">JavaScript of <b>t</b> (0…1 over one period) and <b>i</b> (sample number); result -1…1. Math functions without <code>Math.</code></div>
+      <textarea id="formula">sin(2*PI*t) + 0.3*sin(2*PI*5*t)</textarea>
+    </div>
+    <div id="t-draw" hidden><div class="hint">Draw with the mouse; the line is the wave from left to right. <button id="clear" style="padding:2px 10px">Clear</button></div></div>
+    <div id="t-csv" hidden>
+      <input type="file" id="csv" accept=".csv,.txt">
+      <div class="hint">One number per line, or the last column of each line (for example the scope's own CSV: time, volts, code). Values are scaled to the range below.</div>
+    </div>
+    <canvas id="draw" width="1000" height="300" style="margin-top:10px"></canvas>
+    <div class="grid2" style="margin-top:10px">
+      <div class="row"><label>Samples</label><input id="wN" type="number" min="16" max="7920" value="1000"></div>
+      <div class="row"><label>Repeats at</label><div style="display:flex; gap:6px"><input id="wF" type="number" min="0.01" step="any" value="100"><span class="hint" style="align-self:center">Hz</span></div></div>
+      <div class="row"><label>High</label><div><input id="wHi" type="range" min="0" max="3100" step="50" value="3000"> <span class="val" id="vHi"></span></div></div>
+      <div class="row"><label>Low</label><div><input id="wLo" type="range" min="0" max="3100" step="50" value="0"> <span class="val" id="vLo"></span></div></div>
+    </div>
+    <div class="hint" id="wInfo"></div>
+    <div class="actions"><button class="go" id="wSend">Send and play</button><span class="msg" id="wMsg"></span></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let CAT, tab = "preset", drawn = null, csvVals = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  return r.json();
+}
+function msg(el, ok, text) { el.className = "msg " + (ok ? "ok" : "bad"); el.textContent = text; if (ok) setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 2500); }
+function fill(sel, items) { sel.innerHTML = items.map((t, i) => `<option value="${i}">${t}</option>`).join(""); }
+const volts = dv => (dv / 10).toFixed(1) + " V";
+
+/* ---------- signal ---------- */
+let sOn = 0;
+function setOn(v) { sOn = v; $("sOn").className = v ? "sel" : ""; $("sOff").className = v ? "" : "sel off"; }
+function showSig(keep) {
+  const s = CAT.signals[+$("sSig").value];
+  $("lOpt").textContent = s.opt_label; $("lLine").textContent = s.line_label;
+  const o = keep ? $("sOpt").value : s.def_opt, l = keep ? $("sLine").value : s.def_line;
+  fill($("sOpt"), s.opts); $("sOpt").value = Math.min(o, s.opts.length - 1);
+  fill($("sLine"), s.lines); $("sLine").value = Math.min(l, s.lines.length - 1);
+  $("rLine").hidden = s.lines.length < 2; $("rFault").hidden = !s.fault;
+  const f = CAT.faults.slice(); f[3] = s.bad; const fv = $("sFault").value; fill($("sFault"), f); $("sFault").value = fv || 0;
+  const has = k => s.fields.some(x => x[0] === k);
+  $("rText").hidden = !has(0); $("rCall").hidden = !(has(1) && s.name === "APRS"); $("rCode").hidden = !(has(1) && s.name !== "APRS"); $("rPos").hidden = !has(2);
+  $("sHint").textContent = s.hint + (s.name === "Custom" ? " - use the panel on the right" : "");
+}
+function sigCfg() {
+  const s = CAT.signals[+$("sSig").value];
+  return { on: sOn, sig: s.id, opt: +$("sOpt").value, line: +$("sLine").value, level_dv: +$("sLevel").value, fault: +$("sFault").value || 0,
+    text: $("sText").value, call: $("sCall").value, lat_e4: Math.round(+$("sLat").value * 1e4), lon_e4: Math.round(+$("sLon").value * 1e4),
+    rf_code: parseInt($("sCode").value || "0", 16) || 0, ir_code: parseInt($("sCode").value || "0", 16) || 0 };
+}
+let lastCfg = null;
+function loadSig(c) {
+  lastCfg = c; $("sSig").value = c.sig; showSig(false);
+  $("sOpt").value = c.opt; $("sLine").value = c.line; $("sLevel").value = c.level_dv; $("sFault").value = c.fault;
+  $("sText").value = c.text.trimEnd(); $("sCall").value = c.call.trim(); $("sLat").value = (c.lat_e4 / 1e4).toFixed(4); $("sLon").value = (c.lon_e4 / 1e4).toFixed(4);
+  const s = CAT.signals[c.sig]; $("sCode").value = (s.name.startsWith("IR") ? c.ir_code.toString(16).padStart(4, "0") : c.rf_code.toString(16).padStart(6, "0")).toUpperCase();
+  setOn(c.on); $("vLevel").textContent = volts(c.level_dv);
+}
+async function sendSig() {
+  const c = sigCfg(), s = CAT.signals[c.sig];
+  if (s.name === "IR remote") c.rf_code = lastCfg ? lastCfg.rf_code : 0; else if (s.name === "RF remote") c.ir_code = lastCfg ? lastCfg.ir_code : 0;
+  const r = await api("/api/sig", c);
+  msg($("sMsg"), r.ok, r.ok ? (c.on ? "playing " + s.name : "sent (output off)") : r.error);
+  refresh();
+}
+
+/* ---------- generator ---------- */
+function genCfg(on) { return { on, wave: +$("gWave").value, freq_hz: Math.max(1, Math.min(50000, Math.round(+$("gFreq").value))), amp_dv: +$("gAmp").value, offset_dv: +$("gOff").value, duty: +$("gDuty").value, dc_dv: +$("gDc").value }; }
+async function sendGen(on) { const r = await api("/api/gen", genCfg(on)); msg($("gMsg"), r.ok, r.ok ? (on ? "generator on" : "off") : r.error); refresh(); }
+
+/* ---------- custom waveform ---------- */
+const PRESETS = {
+  "Sine + 5th harmonic": t => Math.sin(2*Math.PI*t) + 0.3*Math.sin(10*Math.PI*t),
+  "Sinc pulse": t => { const x = (t - 0.5) * 24; return x ? Math.sin(Math.PI*x)/(Math.PI*x) * 2 - 0.6 : 1.4; },
+  "AM (carrier x20)": t => (0.6 + 0.4*Math.sin(2*Math.PI*t)) * Math.sin(40*Math.PI*t),
+  "FM sweep (chirp)": t => Math.sin(2*Math.PI*(2*t + 15*t*t)),
+  "Damped ringing": t => Math.exp(-6*t) * Math.sin(2*Math.PI*14*t),
+  "Staircase (8 steps)": t => Math.floor(t*8)/3.5 - 1,
+  "Pulse train with jitter": (t, i) => { const p = (t*10) % 1, j = 0.08*Math.sin(i*1.7); return p > 0.45 + j && p < 0.55 + j ? 1 : -1; },
+  "Sawtooth + noise": (t, i) => 2*t - 1 + 0.15*Math.sin(i*12.9898)*Math.cos(i*78.233),
+  "Mains 50 Hz with harmonics": t => Math.sin(2*Math.PI*t) + 0.2*Math.sin(6*Math.PI*t) + 0.1*Math.sin(10*Math.PI*t),
+  "Trapezoid": t => Math.max(-1, Math.min(1, 4 * (t < 0.5 ? t : 1 - t) * 2 - 1.5)),
+};
+function shape(n) {
+  let f;
+  if (tab === "preset") f = PRESETS[$("preset").value];
+  else if (tab === "formula") {
+    try { f = new Function("t", "i", "with (Math) { return (" + $("formula").value + "); }"); f(0, 0); }
+    catch (e) { return { err: "formula: " + e.message }; }
+  } else if (tab === "draw") { if (!drawn) return { err: "draw something first" }; f = t => drawn[Math.min(drawn.length - 1, Math.floor(t * drawn.length))]; }
+  else { if (!csvVals) return { err: "choose a CSV file" }; return { v: resample(csvVals, n) }; }
+  const v = []; for (let i = 0; i < n; i++) { const y = +f(i / n, i); if (!isFinite(y)) return { err: "not a number at sample " + i }; v.push(y); }
+  return { v };
+}
+function resample(a, n) { const v = []; for (let i = 0; i < n; i++) v.push(a[Math.min(a.length - 1, Math.floor(i * a.length / n))]); return v; }
+function toCodes(v) {   /* -1..1 (or any range for CSV and drawing) -> DAC codes between Low and High */
+  let lo = Math.min(...v), hi = Math.max(...v);
+  if (tab === "preset" || tab === "formula") { lo = Math.min(lo, -1); hi = Math.max(hi, 1); }
+  if (tab === "draw") { lo = -1; hi = 1; }
+  const mvLo = +$("wLo").value, mvHi = +$("wHi").value, span = hi - lo || 1;
+  return v.map(y => Math.round((mvLo + (y - lo) / span * (mvHi - mvLo)) * 4095 / CAT.fs_mv));
+}
+function waveInfo() {
+  const n = Math.max(2, Math.min(CAT.wave_max, Math.round(+$("wN").value))), f = +$("wF").value, rate = Math.round(n * f);
+  const ok = rate >= 1 && rate <= 1e6;
+  $("wInfo").innerHTML = `${n} samples at <span class="val">${rate.toLocaleString()} S/s</span>` + (ok ? `, period ${(1000 / f).toPrecision(4)} ms` : ` - <span style="color:var(--bad)">the DAC can do at most 1 000 000 S/s: fewer samples or a lower frequency</span>`);
+  $("wSend").disabled = !ok;
+  return { n, rate };
+}
+function preview() {
+  const c = $("draw"), g = c.getContext("2d"), W = c.width, H = c.height;
+  g.fillStyle = "#060a10"; g.fillRect(0, 0, W, H);
+  g.strokeStyle = "#1d2a3a"; g.lineWidth = 1;
+  for (let x = 0; x <= 10; x++) { g.beginPath(); g.moveTo(x * W / 10, 0); g.lineTo(x * W / 10, H); g.stroke(); }
+  for (let y = 0; y <= 6; y++) { g.beginPath(); g.moveTo(0, y * H / 6); g.lineTo(W, y * H / 6); g.stroke(); }
+  const { n } = waveInfo(), s = shape(n);
+  if (s.err) { $("wMsg").className = "msg bad"; $("wMsg").textContent = s.err; if (!drawn || tab !== "draw") return; }
+  else if ($("wMsg").className.includes("bad")) $("wMsg").textContent = "";
+  if (s.err) return;
+  const codes = toCodes(s.v), y = c => H - 8 - c / 4095 * (H - 16);
+  g.strokeStyle = "#5c480c"; g.lineWidth = 6; g.beginPath(); codes.forEach((c, i) => { const x = i / (codes.length - 1) * W; i ? g.lineTo(x, y(c)) : g.moveTo(x, y(c)); }); g.stroke();
+  g.strokeStyle = "#ffd628"; g.lineWidth = 2; g.stroke();
+  g.fillStyle = "#8a9aac"; g.font = "13px -apple-system, sans-serif";
+  g.fillText((+$("wHi").value / 1000).toFixed(2) + " V", 6, 16); g.fillText((+$("wLo").value / 1000).toFixed(2) + " V", 6, H - 10);
+}
+async function sendWave() {
+  const { n, rate } = waveInfo(), s = shape(n);
+  if (s.err) return msg($("wMsg"), false, s.err);
+  $("wSend").disabled = true; $("wMsg").className = "msg"; $("wMsg").textContent = "sending…";
+  const r = await api("/api/wave", { codes: toCodes(s.v), rate });
+  $("wSend").disabled = false;
+  msg($("wMsg"), r.ok, r.ok ? "playing on the scope (Signals: Custom)" : r.error);
+  refresh();
+}
+
+/* drawing */
+(function () {
+  const c = $("draw"); let down = false;
+  const pt = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, 1 - 2 * (e.clientY - r.top) / r.height]; };
+  const put = (e) => {
+    if (tab !== "draw") return;
+    if (!drawn) drawn = new Array(1000).fill(0);
+    const [x, y] = pt(e), i = Math.max(0, Math.min(999, Math.floor(x * 1000)));
+    const yy = Math.max(-1, Math.min(1, y));
+    if (put.last !== undefined) { const a = Math.min(put.last, i), b = Math.max(put.last, i); for (let k = a; k <= b; k++) drawn[k] = put.ly + (yy - put.ly) * (b === a ? 1 : (k - put.last) / (i - put.last)); }
+    drawn[i] = yy; put.last = i; put.ly = yy; preview();
+  };
+  c.addEventListener("pointerdown", e => { down = true; put.last = undefined; c.setPointerCapture(e.pointerId); put(e); });
+  c.addEventListener("pointermove", e => { if (down) put(e); });
+  c.addEventListener("pointerup", () => { down = false; });
+  $("clear").onclick = () => { drawn = null; preview(); };
+})();
+
+/* ---------- state ---------- */
+async function refresh() {
+  try {
+    const r = await api("/api/state");
+    if (!r.ok) { $("conn").className = "pill err"; $("conn").textContent = "not connected"; $("status").textContent = r.error || ""; return null; }
+    $("conn").className = "pill on"; $("conn").textContent = "connected"; $("status").textContent = "firmware " + (r.info.fw || "?");
+    const st = r.state, p = $("playing");
+    if (st.sig.on) { p.className = "pill on"; p.textContent = "playing: " + CAT.signals[st.sig.sig].name; }
+    else if (st.gen.on) { p.className = "pill on"; p.textContent = "playing: generator " + CAT.gen_waves[st.gen.wave]; }
+    else { p.className = "pill"; p.textContent = "output off"; }
+    return st;
+  } catch (e) { $("conn").className = "pill err"; $("conn").textContent = "studio stopped"; return null; }
+}
+
+async function init() {
+  CAT = await api("/api/catalog");
+  fill($("sSig"), CAT.signals.map(s => s.name)); fill($("gWave"), CAT.gen_waves); fill($("preset"), Object.keys(PRESETS));
+  $("preset").innerHTML = Object.keys(PRESETS).map(k => `<option>${k}</option>`).join("");
+  $("sSig").onchange = () => showSig(false);
+  $("sOn").onclick = () => setOn(1); $("sOff").onclick = () => setOn(0);
+  $("sLevel").oninput = () => $("vLevel").textContent = volts(+$("sLevel").value);
+  $("sSend").onclick = sendSig; $("gSend").onclick = () => sendGen(1); $("gStop").onclick = () => sendGen(0); $("wSend").onclick = sendWave;
+  for (const [id, out, f] of [["gAmp", "vAmp", volts], ["gOff", "vOff", volts], ["gDc", "vDc", volts], ["gDuty", "vDuty", v => v + " %"],
+                              ["wHi", "vHi", v => (v / 1000).toFixed(2) + " V"], ["wLo", "vLo", v => (v / 1000).toFixed(2) + " V"]]) {
+    $(id).addEventListener("input", () => { $(out).textContent = f(+$(id).value); preview(); }); $(out).textContent = f(+$(id).value);
+  }
+  for (const id of ["wN", "wF", "formula", "preset"]) $(id).addEventListener("input", preview);
+  $("tabs").onclick = e => { const t = e.target.dataset.t; if (!t) return; tab = t;
+    for (const b of $("tabs").children) b.className = b.dataset.t === t ? "sel" : "";
+    for (const k of ["preset", "formula", "draw", "csv"]) $("t-" + k).hidden = k !== t; preview(); };
+  $("csv").onchange = async e => {
+    const txt = await e.target.files[0].text();
+    csvVals = txt.split(/\r?\n/).filter(l => l && !l.startsWith("#")).map(l => +l.split(/[,;\t ]+/).filter(Boolean).pop()).filter(isFinite);
+    $("wN").value = Math.min(CAT.wave_max, Math.max(16, csvVals.length)); preview();
+  };
+  const st = await refresh();
+  if (st) {
+    loadSig(st.sig);
+    const g = st.gen; $("gWave").value = g.wave; $("gFreq").value = g.freq_hz; $("gAmp").value = g.amp_dv; $("gOff").value = g.offset_dv; $("gDuty").value = g.duty; $("gDc").value = g.dc_dv;
+    for (const id of ["gAmp", "gOff", "gDc", "gDuty"]) $(id).dispatchEvent(new Event("input"));
+  } else { $("sSig").value = 0; showSig(false); $("sLevel").value = 30; $("vLevel").textContent = volts(30); }
+  preview();
+  setInterval(refresh, 4000);
+}
+init();
+</script>
+</body>
+</html>

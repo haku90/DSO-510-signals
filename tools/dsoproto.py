@@ -6,13 +6,13 @@ Stdlib only, so it can be reused in any script (e.g. plotting a recorded CSV wit
 import struct
 from dataclasses import dataclass, field
 
-INFO, FRAME, LOGMETA, LOG, DROP, OK, ERR = range(1, 8)
+INFO, FRAME, LOGMETA, LOG, DROP, OK, ERR, STATE = range(1, 9)
 SYNC = b"\xa5\x5a"
 
 
 # Longest payload the firmware sends per type. A longer length is a false sync, rejected at once
 # instead of waiting for up to 64 KB before the CRC could reject it.
-MAX_LEN = {INFO: 512, FRAME: 23 + 8192, LOGMETA: 12, LOG: 4 + 1024, DROP: 8, OK: 64, ERR: 64}
+MAX_LEN = {INFO: 512, FRAME: 23 + 8192, LOGMETA: 12, LOG: 4 + 1024, DROP: 8, OK: 64, ERR: 64, STATE: 64}
 
 
 def crc16(data, crc=0xFFFF):
@@ -82,6 +82,12 @@ class Err:
     text: str
 
 
+@dataclass
+class State:
+    """Generator state: the 52-byte signal block, then the generator settings (see tools/studio.py)."""
+    raw: bytes
+
+
 def parse(ptype, p):
     if ptype == INFO:
         kv = {}
@@ -109,6 +115,10 @@ def parse(ptype, p):
         return Ok(p.decode("ascii", "replace"))
     if ptype == ERR:
         return Err(p.decode("ascii", "replace"))
+    if ptype == STATE:
+        if len(p) != 64:
+            raise ValueError("state payload length %d" % len(p))
+        return State(bytes(p))
     return None
 
 
@@ -135,7 +145,7 @@ class Decoder:
                 return out
             ptype = self.buf[2]
             n = self.buf[3] | self.buf[4] << 8
-            if not INFO <= ptype <= ERR or n > MAX_LEN[ptype]:
+            if not INFO <= ptype <= STATE or n > MAX_LEN[ptype]:
                 del self.buf[:1]                    # false sync: not a packet type, or too long for it
                 continue
             if len(self.buf) < 5 + n + 2:

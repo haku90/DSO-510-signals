@@ -1,5 +1,9 @@
 # DSO-510 PC tools
 
+**Signal Studio** (`studio.py`, needs only pyserial): control the generator and send your own waveforms from a
+browser page on this computer. Run `python3 tools/studio.py` and open http://127.0.0.1:8510. It and the live
+viewer cannot use the serial port at the same time.
+
 Host-side tools for the custom firmware's USB streaming: a live plot
 (`scope_live.py`), a reconnecting serial client (`scopeclient.py`) and the
 stdlib-only protocol library (`dsoproto.py`).

@@ -49,6 +49,12 @@ a protocol error such as a missing stop bit, NACK or bad CRC. UART, I2C, SPI and
 anything on the Generator page hands the output back to the generator. RUN switches the output on and off on both pages. In the "Gen" control mode the wheel changes
 the speed and Up/Down the signal. Levels are 0-3.1 V logic: this is not RS-232, RS-485 or a differential CAN bus.
 
+**From the computer:** `python3 tools/studio.py` (or double-click `tools/studio.command` on a Mac) opens
+*Signal Studio* in the browser: every signal and its settings, the plain generator, and **waveforms of your own**
+(presets, a formula, a drawing or a CSV file, up to 7920 samples at up to 1 MS/s), sent over USB and played as
+the *Custom* signal. CTCSS (the 50 standard tones) is on the scope as well. The custom table lives in RAM: it is
+gone after power-off or when another signal is chosen, so send it again from the studio.
+
 Code: `fw/core/signals.c`; `tests/test_signals.c` decodes every frame back. Runs on a DSO-510; the signals are checked by decoders on the PC, not yet with instruments.
 
 ## Installing

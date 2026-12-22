@@ -5,7 +5,7 @@
    table of DAC codes that DMA plays in a loop. One output, so buses with several wires are played one wire at
    a time. Pure: no hardware, no libm. */
 enum { SIG_UART = 0, SIG_I2C, SIG_SPI, SIG_ONEWIRE, SIG_CAN, SIG_DMX, SIG_IR, SIG_SERVO, SIG_ECG, SIG_NOISE,
-       SIG_APRS, SIG_RF, SIG_GPS, SIG_NUM };
+       SIG_APRS, SIG_RF, SIG_GPS, SIG_CTCSS, SIG_CUSTOM, SIG_NUM };   /* SIG_CUSTOM: a table sent from a computer */
 enum { SIG_F_NONE = 0, SIG_F_NOISE, SIG_F_GLITCH, SIG_F_BAD, SIG_F_NUM };   /* what is wrong with the signal */
 enum { I2C_SCL = 0, I2C_SDA };
 enum { IR_RX = 0, IR_LED };                        /* receiver output / drive for an infrared LED, with carrier */
@@ -50,7 +50,7 @@ uint32_t sig_build(const sig_cfg_t *c, uint32_t seq, uint16_t *out, uint32_t max
 
 const char *sig_name(int sig);
 int sig_opts(int sig);                            /* number of speeds */
-uint32_t sig_opt_value(int sig, int opt);
+uint32_t sig_opt_value(int sig, int opt);          /* CTCSS: tenths of a hertz */
 /* "9600 bd", "NEC"... into b (at least 24 bytes) */
 const char *sig_opt_text(int sig, int opt, char *b);
 const char *sig_opt_label(int sig);               /* what the list is: "Speed", "Type"... */

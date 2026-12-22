@@ -4,7 +4,8 @@
 #include "csv.h"
 
 /* Streaming protocol (spec § Sub-project 4): A5 5A | type | len u16 LE | payload | crc16 LE. */
-enum { SP_INFO = 1, SP_FRAME = 2, SP_LOGMETA = 3, SP_LOG = 4, SP_DROP = 5, SP_OK = 6, SP_ERR = 7 };
+enum { SP_INFO = 1, SP_FRAME = 2, SP_LOGMETA = 3, SP_LOG = 4, SP_DROP = 5, SP_OK = 6, SP_ERR = 7, SP_STATE = 8 };
+#define SP_STATE_LEN 64u        /* signal block (52) + generator: on wave fine duty amp_dv offset_dv dc_dv, freq u32 LE, custom loaded */
 #define SP_OVERHEAD    7u       /* sync 2 + type 1 + len 2 + crc 2 */
 #define SP_FRAME_META  21u      /* FRAME meta bytes before the u16 sample count */
 #define SP_LOGMETA_LEN 12u
@@ -30,7 +31,17 @@ uint32_t sp_u32x2(uint8_t *out, uint32_t a, uint32_t b);
 uint32_t sp_info(char *out, uint32_t cap, const char *mode);
 int sp_rate_ok(uint32_t hz);
 
-typedef enum { SP_CMD_NONE = 0, SP_CMD_INFO, SP_CMD_FRAMES, SP_CMD_LOG, SP_CMD_STOP, SP_CMD_BAD } sp_cmd_t;
+typedef enum { SP_CMD_NONE = 0, SP_CMD_INFO, SP_CMD_FRAMES, SP_CMD_LOG, SP_CMD_STOP, SP_CMD_BAD,
+               SP_CMD_STATE, SP_CMD_SIG, SP_CMD_WAVE, SP_CMD_GEN } sp_cmd_t;
+#define SP_ARGS 7
+/* Generator control (from a computer):
+   STATE?                    -> STATE packet
+   SIG                       then SIG_BLOCK_LEN binary bytes: the signal settings (they carry their own CRC)
+   WAVE <n> <rate>           then 2n bytes (u16 LE DAC codes 0..4095) and their CRC-16 (LE): play as "Custom"
+   GEN <on> <wave> <hz> <amp_dv> <offset_dv> <duty> <dc_dv>   generator settings; output back to the generator
+   Each answers OK or ERR. */
+/* Like sp_parse, with up to SP_ARGS decimal arguments; *nargs = how many. */
+sp_cmd_t sp_parse_args(const char *line, uint32_t *args, int *nargs);
 typedef struct { char buf[SP_LINE_MAX + 1]; uint8_t n, overflow; } sp_line_t;   /* zero-initialise */
 /* Feed one received byte. Returns 1 when a line is complete: l->buf holds it NUL-terminated without
    CR/LF; a line longer than SP_LINE_MAX comes back as "?" (which sp_parse reports as BAD). */
