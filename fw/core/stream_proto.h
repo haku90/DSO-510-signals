@@ -32,13 +32,15 @@ uint32_t sp_info(char *out, uint32_t cap, const char *mode);
 int sp_rate_ok(uint32_t hz);
 
 typedef enum { SP_CMD_NONE = 0, SP_CMD_INFO, SP_CMD_FRAMES, SP_CMD_LOG, SP_CMD_STOP, SP_CMD_BAD,
-               SP_CMD_STATE, SP_CMD_SIG, SP_CMD_WAVE, SP_CMD_GEN } sp_cmd_t;
+               SP_CMD_STATE, SP_CMD_SIG, SP_CMD_WAVE, SP_CMD_GEN, SP_CMD_SCOPE } sp_cmd_t;
 #define SP_ARGS 7
 /* Generator control (from a computer):
    STATE?                    -> STATE packet
    SIG                       then SIG_BLOCK_LEN binary bytes: the signal settings (they carry their own CRC)
    WAVE <n> <rate>           then 2n bytes (u16 LE DAC codes 0..4095) and their CRC-16 (LE): play as "Custom"
    GEN <on> <wave> <hz> <amp_dv> <offset_dv> <duty> <dc_dv>   generator settings; output back to the generator
+   SCOPE <tdiv> <vdiv> <dc>  timebase and V/div (indices into tdiv_ns / vdiv_mv), coupling; offset 0,
+                             trigger Auto, running, menus closed (for a frequency sweep from the computer)
    Each answers OK or ERR. */
 /* Like sp_parse, with up to SP_ARGS decimal arguments; *nargs = how many. */
 sp_cmd_t sp_parse_args(const char *line, uint32_t *args, int *nargs);

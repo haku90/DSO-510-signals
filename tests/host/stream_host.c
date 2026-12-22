@@ -44,10 +44,11 @@ static int gen_set(const uint32_t *a) {
     fprintf(stderr, "gen_set %u %u %u %u %u %u %u\n", a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
     return a[1] > 8 ? -1 : 0;
 }
+static int scope_set(const uint32_t *a) { fprintf(stderr, "scope_set %u %u %u\n", a[0], a[1], a[2]); return a[0] > 18 ? -1 : 0; }
 static void state(uint8_t *o) { sig_pack(o, &sig); memset(o + SIG_BLOCK_LEN, 0, SP_STATE_LEN - SIG_BLOCK_LEN); o[SIG_BLOCK_LEN + 3] = 50; }
 
 int main(void) {
-    static const stream_hooks_t h = {log_start, log_stop, sig_set, wave_begin, wave_end, gen_set, state};
+    static const stream_hooks_t h = {log_start, log_stop, sig_set, wave_begin, wave_end, gen_set, state, scope_set};
     in_n = (uint32_t)fread(in, 1, sizeof in, stdin);
     bf_init(&tx, txmem, sizeof txmem);
     sig_defaults(&sig);

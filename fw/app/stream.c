@@ -98,6 +98,7 @@ static void command(sp_cmd_t c, uint32_t arg) {
 
 static void command_args(sp_cmd_t c, const uint32_t *a) {
     if (c == SP_CMD_GEN) { send_text(hk->gen_set(a) ? SP_ERR : SP_OK, "GEN"); return; }
+    if (c == SP_CMD_SCOPE) { send_text(hk->scope_set(a) ? SP_ERR : SP_OK, "SCOPE"); return; }
     if (c == SP_CMD_WAVE) {
         bin_dst = hk->wave_begin(a[0], a[1]);
         if (!bin_dst) { send_text(SP_ERR, "bad wave"); return; }
@@ -148,7 +149,7 @@ void stream_poll(void) {
         uint32_t a[SP_ARGS];
         int na;
         sp_cmd_t cmd = sp_parse_args(line.buf, a, &na);
-        if (cmd == SP_CMD_WAVE || cmd == SP_CMD_GEN) command_args(cmd, a);
+        if (cmd == SP_CMD_WAVE || cmd == SP_CMD_GEN || cmd == SP_CMD_SCOPE) command_args(cmd, a);
         else command(cmd, a[0]);
     }
 }

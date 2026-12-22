@@ -567,7 +567,17 @@ static void hook_state(uint8_t *o) {
     g[11] = (uint8_t)(custom_n > 0);
 }
 
-static const stream_hooks_t hooks = {hook_log_start, hook_log_stop, hook_sig_set, hook_wave_begin, hook_wave_end, hook_gen_set, hook_state};
+static int hook_scope_set(const uint32_t *a) {
+    if (a[0] >= NUM_TDIV || a[1] >= NUM_VDIV || a[2] > 1) return -1;
+    st.tdiv = (int8_t)a[0]; st.vdiv = (int8_t)a[1]; st.coupling_dc = (uint8_t)a[2];
+    st.offset = 0; st.trig_level = ADC_CENTER; st.trig_mode = TRIG_AUTO; st.run = 1;
+    st.menu_open = 0; st.gen_open = 0; st.sig_open = 0;
+    remote_chg |= CHG_TIME | CHG_FE | CHG_TRIG | CHG_BARS | CHG_SCREEN;
+    return 0;
+}
+
+static const stream_hooks_t hooks = {hook_log_start, hook_log_stop, hook_sig_set, hook_wave_begin, hook_wave_end, hook_gen_set,
+                                     hook_state, hook_scope_set};
 
 /* Take the newest completed ring half (if any) into the stage. */
 static void log_take_half(void) {

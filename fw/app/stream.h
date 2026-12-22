@@ -14,6 +14,7 @@ typedef struct {
     void (*wave_end)(int ok);                               /* after the data: CRC good or not */
     int (*gen_set)(const uint32_t *a);                      /* the 7 numbers of GEN */
     void (*state)(uint8_t *out);                            /* SP_STATE_LEN bytes */
+    int (*scope_set)(const uint32_t *a);                    /* tdiv, vdiv, dc */
 } stream_hooks_t;
 
 void stream_init(const stream_hooks_t *h);

@@ -102,6 +102,21 @@
     <div class="hint" id="wInfo"></div>
     <div class="actions"><button class="go" id="wSend">Send and play</button><span class="msg" id="wMsg"></span></div>
   </section>
+  <section style="grid-column: 1 / -1">
+    <h2>Filter response</h2>
+    <div class="hint">Generator output into the filter, the filter's output into the scope input, grounds together. The generator sweeps a sine;
+      the scope measures what comes out. 0 dB = the amplitude set below. Phase is not measured (one input).</div>
+    <div style="display:grid; grid-template-columns: repeat(6, minmax(110px, 1fr)); gap:8px 14px; margin-top:10px; align-items:end">
+      <div><label class="hint">From (Hz)</label><input id="fF1" type="number" min="1" max="50000" value="20"></div>
+      <div><label class="hint">To (Hz)</label><input id="fF2" type="number" min="2" max="50000" value="50000"></div>
+      <div><label class="hint">Points</label><input id="fN" type="number" min="3" max="200" value="30"></div>
+      <div><label class="hint">Amplitude</label><select id="fAmp"><option value="10">1.0 Vpp</option><option value="20" selected>2.0 Vpp</option><option value="30">3.0 Vpp</option></select></div>
+      <div><label class="hint">Scope input</label><select id="fDc"><option value="0">AC</option><option value="1">DC</option></select></div>
+      <div style="display:flex; gap:6px"><button class="go" id="fGo">Start sweep</button><button id="fCsv" disabled>CSV</button></div>
+    </div>
+    <canvas id="bode" width="1300" height="380" style="margin-top:12px"></canvas>
+    <div class="hint" id="fInfo" style="margin-top:6px"></div>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -239,6 +254,65 @@ async function sendWave() {
   $("clear").onclick = () => { drawn = null; preview(); };
 })();
 
+/* ---------- filter response ---------- */
+let sweepTimer = null, lastPts = [];
+function drawBode(pts, f1, f2) {
+  const c = $("bode"), g = c.getContext("2d"), W = c.width, H = c.height, L = 56, B = 30, T = 12, R = 12;
+  g.fillStyle = "#060a10"; g.fillRect(0, 0, W, H);
+  const lmin = Math.log10(f1), lmax = Math.log10(f2);
+  let dbMax = 5, dbMin = -40;
+  for (const p of pts) { dbMin = Math.min(dbMin, Math.floor(p.db / 10) * 10); dbMax = Math.max(dbMax, Math.ceil(p.db / 5) * 5); }
+  const X = f => L + (Math.log10(f) - lmin) / (lmax - lmin) * (W - L - R), Y = d => T + (dbMax - d) / (dbMax - dbMin) * (H - T - B);
+  g.font = "13px -apple-system, sans-serif"; g.lineWidth = 1;
+  for (let e = Math.floor(lmin); e <= Math.ceil(lmax); e++) for (const m of [1, 2, 5]) {
+    const f = m * 10 ** e; if (f < f1 || f > f2) continue;
+    g.strokeStyle = m === 1 ? "#2a3a50" : "#18222f"; g.beginPath(); g.moveTo(X(f), T); g.lineTo(X(f), H - B); g.stroke();
+    g.fillStyle = "#8a9aac"; g.fillText(f >= 1000 ? f / 1000 + "k" : "" + f, X(f) - 8, H - 10);
+  }
+  for (let d = Math.ceil(dbMin / 10) * 10; d <= dbMax; d += 10) {
+    g.strokeStyle = d === 0 ? "#3a5068" : "#18222f"; g.beginPath(); g.moveTo(L, Y(d)); g.lineTo(W - R, Y(d)); g.stroke();
+    g.fillStyle = "#8a9aac"; g.fillText(d + " dB", 6, Y(d) + 4);
+  }
+  if (!pts.length) return;
+  const top = Math.max(...pts.map(p => p.db));
+  g.setLineDash([6, 5]); g.strokeStyle = "#00d0f0"; g.beginPath(); g.moveTo(L, Y(top - 3)); g.lineTo(W - R, Y(top - 3)); g.stroke(); g.setLineDash([]);
+  g.strokeStyle = "#5c480c"; g.lineWidth = 6; g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p.f), Y(p.db)) : g.moveTo(X(p.f), Y(p.db))); g.stroke();
+  g.strokeStyle = "#ffd628"; g.lineWidth = 2; g.stroke();
+  for (const p of pts) { g.fillStyle = p.clipped ? "#f04848" : "#ffd628"; g.beginPath(); g.arc(X(p.f), Y(p.db), 3.5, 0, 7); g.fill(); }
+}
+function corners(pts) {      /* where the curve crosses 3 dB below its highest point (interpolated on a log scale) */
+  if (pts.length < 2) return [];
+  const top = Math.max(...pts.map(p => p.db)), lvl = top - 3, out = [];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if ((a.db - lvl) * (b.db - lvl) < 0) { const k = (lvl - a.db) / (b.db - a.db); out.push(10 ** (Math.log10(a.f) + k * (Math.log10(b.f) - Math.log10(a.f)))); }
+  }
+  return out;
+}
+const fmtHz = f => f >= 1000 ? (f / 1000).toPrecision(3) + " kHz" : f.toPrecision(3) + " Hz";
+async function pollSweep() {
+  const st = await api("/api/sweep"), f1 = +$("fF1").value, f2 = +$("fF2").value;
+  lastPts = st.points; drawBode(st.points, f1, f2);
+  const cs = corners(st.points), top = st.points.length ? Math.max(...st.points.map(p => p.db)) : null;
+  let t = st.running ? `measuring ${st.points.length} / ${st.total}…` : st.points.length ? `${st.points.length} points` : "";
+  if (top !== null) t += ` · highest ${top.toFixed(1)} dB` + (cs.length ? " · -3 dB at " + cs.map(fmtHz).join(", ") : "");
+  if (st.points.some(p => p.clipped)) t += " · red points were clipped";
+  $("fInfo").innerHTML = st.error ? `<span style="color:var(--bad)">${st.error}</span>` : t;
+  $("fGo").textContent = st.running ? "Stop" : "Start sweep"; $("fCsv").disabled = st.running || !st.points.length;
+  if (!st.running && sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; refresh(); }
+}
+async function goSweep() {
+  if ($("fGo").textContent === "Stop") { await api("/api/sweep", { stop: true }); return; }
+  const r = await api("/api/sweep", { f1: +$("fF1").value, f2: +$("fF2").value, points: +$("fN").value, amp_dv: +$("fAmp").value, dc: +$("fDc").value });
+  if (!r.ok) { $("fInfo").innerHTML = `<span style="color:var(--bad)">${r.error}</span>`; return; }
+  if (!sweepTimer) sweepTimer = setInterval(pollSweep, 700);
+  pollSweep();
+}
+function sweepCsv() {
+  const t = "frequency_hz,vpp_v,gain_db,clipped\n" + lastPts.map(p => `${p.f},${p.vpp.toFixed(5)},${p.db.toFixed(3)},${p.clipped ? 1 : 0}`).join("\n") + "\n";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/csv" })); a.download = "filter-response.csv"; a.click();
+}
+
 /* ---------- state ---------- */
 async function refresh() {
   try {
@@ -260,6 +334,7 @@ async function init() {
   $("sSig").onchange = () => showSig(false);
   $("sOn").onclick = () => setOn(1); $("sOff").onclick = () => setOn(0);
   $("sLevel").oninput = () => $("vLevel").textContent = volts(+$("sLevel").value);
+  $("fGo").onclick = goSweep; $("fCsv").onclick = sweepCsv; drawBode([], 20, 50000);
   $("sSend").onclick = sendSig; $("gSend").onclick = () => sendGen(1); $("gStop").onclick = () => sendGen(0); $("wSend").onclick = sendWave;
   for (const [id, out, f] of [["gAmp", "vAmp", volts], ["gOff", "vOff", volts], ["gDc", "vDc", volts], ["gDuty", "vDuty", v => v + " %"],
                               ["wHi", "vHi", v => (v / 1000).toFixed(2) + " V"], ["wLo", "vLo", v => (v / 1000).toFixed(2) + " V"]]) {

@@ -10,6 +10,7 @@ Close tools/scope_live.py first: one program at a time can use the scope's seria
 """
 import argparse
 import json
+import math
 import os
 import struct
 import sys
@@ -112,6 +113,21 @@ class Link:
         finally:
             self.ser = None
 
+    def frame(self, after_s=0.15, want=None, timeout=4.0):
+        """The first FRAME that starts after_s from now and whose meta passes want(meta). Frames must be on."""
+        with self.lock:
+            try:
+                self._open()
+                t0, end = time.monotonic(), time.monotonic() + timeout
+                while time.monotonic() < end:
+                    for pk in self.dec.feed(self.ser.read(16384)):
+                        if isinstance(pk, dsoproto.Frame) and time.monotonic() - t0 >= after_s and (want is None or want(pk.meta)):
+                            return pk
+                return None
+            except (IOError, OSError):
+                self._close()
+                return None
+
     def command(self, data, timeout=6.0):
         """Returns (ok, text, state_packet_or_None)."""
         with self.lock:
@@ -136,8 +152,126 @@ class Link:
                 return False, str(e), None
 
 
+# ---------- filter response (frequency sweep) ----------
+TDIV_NS = CATALOG["tdiv_ns"]
+VDIV_MV = CATALOG["vdiv_mv"]
+
+
+def fit_sine(samples, rate, f):
+    """Least-squares fit of c + a cos + b sin at frequency f: returns the amplitude (half of peak-to-peak), in codes."""
+    w = 2 * math.pi * f / rate
+    s = [[0.0] * 3 for _ in range(3)]
+    r = [0.0] * 3
+    for i, y in enumerate(samples):
+        v = (1.0, math.cos(w * i), math.sin(w * i))
+        for p in range(3):
+            r[p] += v[p] * y
+            for q in range(3):
+                s[p][q] += v[p] * v[q]
+    for c in range(3):                                   # Gauss-Jordan, 3 x 3
+        k = max(range(c, 3), key=lambda m: abs(s[m][c]))
+        s[c], s[k], r[c], r[k] = s[k], s[c], r[k], r[c]
+        if abs(s[c][c]) < 1e-12:
+            return 0.0
+        for m in range(3):
+            if m != c:
+                t = s[m][c] / s[c][c]
+                s[m] = [a - t * b for a, b in zip(s[m], s[c])]
+                r[m] -= t * r[c]
+    return math.hypot(r[1] / s[1][1], r[2] / s[2][2])
+
+
+def pick_tdiv(f):
+    """Fastest timebase whose record (4 screens, 40 divisions) holds at least 8 periods of f."""
+    for i, ns in enumerate(TDIV_NS):
+        if 40 * ns * 1e-9 >= 8 / f:
+            return i
+    return len(TDIV_NS) - 1
+
+
+def measure_point(link, f, amp_dv, dc, vdiv_start, log=None):
+    """Generator sine at f, scope ranged until the trace fits: returns (vpp_volts, vdiv_index, clipped)."""
+    ok, text, _ = link.command(b"GEN 1 0 %d %d 15 50 15\n" % (f, amp_dv))
+    if not ok:
+        raise IOError("GEN: " + text)
+    t, v = pick_tdiv(f), vdiv_start
+    for _ in range(6):
+        ok, text, _ = link.command(b"SCOPE %d %d %d\n" % (t, v, dc))
+        if not ok:
+            raise IOError("SCOPE: " + text)
+        fr = link.frame(want=lambda m: m.vdiv_mv == VDIV_MV[v])
+        if fr is None:
+            raise IOError("no frame from the scope at %d Hz" % f)
+        codes = fr.samples
+        clipped = min(codes) <= 2 or max(codes) >= 253
+        a = fit_sine(codes, fr.meta.rate_hz, f)
+        vpp = 2 * a * fr.meta.uv_per_code() / 1e6
+        div_pp = 2 * a / 25.0                                     # 25 codes per division
+        if log is not None:
+            log.append((f, v, round(div_pp, 2), clipped))
+        if clipped and v < len(VDIV_MV) - 1:
+            v += 1
+        elif div_pp < 2.5 and v > 0 and not clipped:
+            want = vpp / 6.0 * 1000                                # about 6 divisions
+            nv = max([i for i, mv in enumerate(VDIV_MV) if mv <= max(want, VDIV_MV[0])] or [0])
+            if nv >= v:
+                return vpp, v, clipped
+            v = nv
+        else:
+            return vpp, v, clipped
+    return vpp, v, clipped
+
+
+class Sweep:
+    """One sweep at a time, in a thread; the page polls its progress."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = {"running": False, "points": [], "error": None}
+
+    def start(self, link, f1, f2, n, amp_dv, dc):
+        with self.lock:
+            if self.state["running"]:
+                return False
+            self.state = {"running": True, "points": [], "error": None, "total": n, "amp_vpp": amp_dv / 10}
+        threading.Thread(target=self._run, args=(link, f1, f2, n, amp_dv, dc), daemon=True).start()
+        return True
+
+    def _run(self, link, f1, f2, n, amp_dv, dc):
+        try:
+            ok, text, _ = link.command(b"FRAMES\n")
+            if not ok:
+                raise IOError("FRAMES: " + text)
+            v = max(i for i, mv in enumerate(VDIV_MV) if mv * 8 <= amp_dv * 100 * 1.6 or i == 0)
+            freqs = sorted(set(max(1, min(50000, round(f1 * (f2 / f1) ** (k / max(1, n - 1))))) for k in range(n)))
+            for f in freqs:
+                with self.lock:
+                    if not self.state["running"]:
+                        break
+                vpp, v, clipped = measure_point(link, f, amp_dv, dc, v)
+                with self.lock:
+                    self.state["points"].append({"f": f, "vpp": vpp, "clipped": clipped,
+                                                 "db": 20 * math.log10(max(vpp, 1e-6) / (amp_dv / 10))})
+        except (IOError, OSError) as e:
+            with self.lock:
+                self.state["error"] = str(e)
+        finally:
+            link.command(b"STOP\n", timeout=2)
+            with self.lock:
+                self.state["running"] = False
+
+    def stop(self):
+        with self.lock:
+            self.state["running"] = False
+
+    def snapshot(self):
+        with self.lock:
+            return json.loads(json.dumps(self.state))
+
+
 # ---------- web server ----------
-def make_handler(link):
+def make_handler(link, sweep=None):
+    sweep = sweep or Sweep()
     page = open(os.path.join(HERE, "studio.html"), "rb").read()
 
     class H(BaseHTTPRequestHandler):
@@ -161,6 +295,8 @@ def make_handler(link):
                 self.wfile.write(page)
             elif self.path == "/api/catalog":
                 self._json(dict(CATALOG, gen_waves=GEN_WAVES, wave_max=WAVE_MAX, fs_mv=FS_MV))
+            elif self.path == "/api/sweep":
+                self._json(sweep.snapshot())
             elif self.path == "/api/state":
                 ok, text, raw = link.command(b"STATE?\n", timeout=2)
                 self._json({"ok": ok and raw is not None, "error": None if ok else text, "info": link.info,
@@ -179,6 +315,15 @@ def make_handler(link):
                     data = gen_cmd(body)
                 elif self.path == "/api/wave":
                     data = wave_cmd(body["codes"], int(body["rate"]))
+                elif self.path == "/api/sweep":
+                    if body.get("stop"):
+                        sweep.stop()
+                        return self._json({"ok": True})
+                    f1, f2, n = float(body["f1"]), float(body["f2"]), int(body["points"])
+                    if not (1 <= f1 < f2 <= 50000 and 3 <= n <= 200):
+                        raise ValueError("1 Hz <= start < stop <= 50 kHz, 3..200 points")
+                    started = sweep.start(link, f1, f2, n, int(body.get("amp_dv", 20)), 1 if body.get("dc") else 0)
+                    return self._json({"ok": started, "error": None if started else "a sweep is already running"})
                 else:
                     return self._json({"error": "not found"}, 404)
             except (KeyError, ValueError, TypeError) as e:

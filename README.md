@@ -52,7 +52,9 @@ the speed and Up/Down the signal. Levels are 0-3.1 V logic: this is not RS-232, 
 **From the computer:** `python3 tools/studio.py` (or double-click `tools/studio.command` on a Mac) opens
 *Signal Studio* in the browser: every signal and its settings, the plain generator, and **waveforms of your own**
 (presets, a formula, a drawing or a CSV file, up to 7920 samples at up to 1 MS/s), sent over USB and played as
-the *Custom* signal. CTCSS (the 50 standard tones) is on the scope as well. The custom table lives in RAM: it is
+the *Custom* signal. CTCSS (the 50 standard tones) is on the scope as well. **Filter response:** the studio sweeps the generator's sine from 1 Hz to 50 kHz, sets the
+scope's range for each point and fits the sine it reads back, then plots the gain in dB with the -3 dB points
+(one input, so no phase; about 40 dB of range with the 8-bit converter). The custom table lives in RAM: it is
 gone after power-off or when another signal is chosen, so send it again from the studio.
 
 Code: `fw/core/signals.c`; `tests/test_signals.c` decodes every frame back. Runs on a DSO-510; the signals are checked by decoders on the PC, not yet with instruments.

@@ -116,7 +116,8 @@ sp_cmd_t sp_parse_args(const char *s, uint32_t *a, int *nargs) {
     int n;
     if ((n = words(s, "WAVE", a, SP_ARGS)) == 2) { *nargs = n; return SP_CMD_WAVE; }
     if ((n = words(s, "GEN", a, SP_ARGS)) == 7) { *nargs = n; return SP_CMD_GEN; }
-    if (s[0] == 'W' || (s[0] == 'G' && s[1] == 'E')) return SP_CMD_BAD;
+    if ((n = words(s, "SCOPE", a, SP_ARGS)) == 3) { *nargs = n; return SP_CMD_SCOPE; }
+    if (s[0] == 'W' || (s[0] == 'G' && s[1] == 'E') || (s[0] == 'S' && s[1] == 'C')) return SP_CMD_BAD;
     return sp_parse(s, a);
 }
 

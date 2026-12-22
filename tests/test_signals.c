@@ -450,6 +450,7 @@ static void t_menu(void) {
 }
 
 #include "stream_proto.h"
+#include "units.h"
 static void t_proto(void) {
     uint32_t a[SP_ARGS]; int n;
     CHECK_EQ(sp_parse_args("STATE?", a, &n), SP_CMD_STATE); CHECK_EQ(sp_parse_args("SIG", a, &n), SP_CMD_SIG);
@@ -461,6 +462,8 @@ static void t_proto(void) {
     CHECK_EQ(sp_parse_args("LOG 1000", a, &n), SP_CMD_LOG); CHECK_EQ(a[0], 1000);   /* old commands still work */
     CHECK_EQ(sp_parse_args("INFO?", a, &n), SP_CMD_INFO); CHECK_EQ(sp_parse_args("", a, &n), SP_CMD_NONE);
     CHECK_EQ(sp_parse_args("WAVE 999999999999 1", a, &n), SP_CMD_BAD);
+    CHECK_EQ(sp_parse_args("SCOPE 12 6 0", a, &n), SP_CMD_SCOPE); CHECK_EQ(n, 3); CHECK_EQ(a[1], 6);
+    CHECK_EQ(sp_parse_args("SCOPE 12 6", a, &n), SP_CMD_BAD);
 }
 
 static void t_ctcss(void) {
@@ -506,7 +509,11 @@ static void t_catalog(void) {
         for (int fl = 0; fl < SIG_FLD_NUM; fl++) if (sig_has_field(s, fl)) { sig_field_text(&c, fl, t); fprintf(f, "%s[%d, \"%s\"]", k++ ? ", " : "", fl, sig_field_label(s, fl)); }
         fprintf(f, "]}%s\n", s + 1 < SIG_NUM ? "," : "");
     }
-    fprintf(f, " ]}\n");
+    fprintf(f, " ],\n \"tdiv_ns\": [");
+    for (int i = 0; i < NUM_TDIV; i++) fprintf(f, "%s%u", i ? ", " : "", tdiv_ns[i]);
+    fprintf(f, "],\n \"vdiv_mv\": [");
+    for (int i = 0; i < NUM_VDIV; i++) fprintf(f, "%s%u", i ? ", " : "", vdiv_mv[i]);
+    fprintf(f, "]}\n");
     fclose(f);
 }
 
