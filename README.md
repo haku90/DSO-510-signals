@@ -1,4 +1,8 @@
-# DSO-510 open firmware
+# DSO-510 open firmware, with example signals
+
+Fork of [jRossel0310/FNIRSIDSO510-Firmware](https://github.com/jRossel0310/FNIRSIDSO510-Firmware) (MIT) with an example-signal library
+(protocol frames, remotes, APRS, GPS), a new look and a macOS flashing tool. See *Example signals* below.
+
 
 Replacement firmware for the **FNIRSI DSO-510** handheld oscilloscope + signal generator, written from
 scratch in C. It keeps what the stock firmware does well and adds what it lacks:
@@ -48,6 +52,8 @@ the speed and Up/Down the signal. Levels are 0-3.1 V logic: this is not RS-232, 
 Code: `fw/core/signals.c`; `tests/test_signals.c` decodes every frame back. Runs on a DSO-510; the signals are checked by decoders on the PC, not yet with instruments.
 
 ## Installing
+
+On macOS use [`tools/macos`](tools/macos/README.md) instead of copying the file.
 
 1. Download [`firmware/APP_DSO-510_app.bin`](firmware/APP_DSO-510_app.bin) (or the file attached to the latest
    [release](../../releases)).
