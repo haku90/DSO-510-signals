@@ -55,7 +55,8 @@ static int8_t trace_vdiv; static uint8_t trace_x10; static int16_t trace_off;   
 static uint32_t idle_since;   /* last key activity (auto shutdown) */
 static meas_avg_t meas_avg;
 static uint8_t zeroed, zero_failed;
-static uint8_t cfg_saved[SETTINGS_LEN];   /* settings blob as stored on the flash */
+#define CFG_LEN (SETTINGS_LEN + SIG_BLOCK_LEN)   /* settings, then the example-signal block */
+static uint8_t cfg_saved[CFG_LEN];   /* settings blob as stored on the flash */
 static uint8_t cfg_have;                  /* cfg_saved is valid */
 static uint8_t fs_busy;                   /* a FatFs operation of the app is in progress */
 #define UNCAL() (!cal.valid && !zeroed)
@@ -65,16 +66,24 @@ static const char *toast_msg;
 static void toast(const char *msg, uint32_t ms) { toast_msg = msg; ui_toast(msg); toast_until = millis() + ms; }
 /* Status bars; re-show an active toast, since the mode label shares its columns. */
 static void draw_bars(void) { ui_draw_bars(&st, UNCAL()); if (toast_until) ui_toast(toast_msg);
-                         if (!toast_until) ui_draw_gen_marker(st.gen.on);   /* a toast covers cols 19..32 */
+                         if (!toast_until) ui_draw_gen_marker(st.gen.on || st.sig.on);   /* a toast covers cols 19..32 */
                          if (usb_marker) ui_draw_usb(1); }
 
 static uint16_t gen_tab[GEN_N_MAX];      /* played by DMA: must stay static */
 static gen_plan_t gen_pl;
+static uint16_t sig_tab[SIG_N_MAX];      /* example signal, also played by DMA */
 
 /* Push the generator settings to the hardware. */
 static void gen_apply(void) {
     gen_clamp(&st.gen);
     gen_pl = gen_plan(st.gen.wave == GEN_DC ? 1000u : st.gen.freq_hz);
+    if (st.sig.on) {
+        sig_plan_t sp;
+        gendac_hold();
+        if (sig_build(&st.sig, sig_tab, SIG_N_MAX, &sp)) gendac_load(sig_tab, sp.n, sp.psc, sp.arr);
+        else gendac_off();
+        return;
+    }
     if (!st.gen.on) { gendac_off(); return; }
     gendac_hold();                        /* DMA must not read the table while it is rewritten */
     gen_table(&st.gen, &gen_pl, gen_tab);
@@ -160,6 +169,7 @@ static void redraw_all(void) {
     next_batt = millis();
     if (st.menu_open) ui_draw_menu(&st);
     if (st.gen_open) ui_draw_gen(&st, gen_pl.actual_mhz);
+    if (st.sig_open) ui_draw_sig(&st);
 }
 
 static void process_capture(void) {
@@ -369,11 +379,12 @@ static void do_autozero(void) {
 
 /* Store the settings if they changed. Only from power_down(), after the USB detach (and not while a host is using the drive). */
 static void settings_store(void) {
-    static uint8_t b[SETTINGS_LEN];
+    static uint8_t b[CFG_LEN];
     if (fs_busy) return;                         /* power-off in the middle of a capture save */
     settings_pack(b, &st, &cal, zeroed);
-    if (cfg_have && !memcmp(b, cfg_saved, SETTINGS_LEN)) return;
-    cfgfile_save(b, SETTINGS_LEN);               /* best effort: power-off continues either way */
+    sig_pack(b + SETTINGS_LEN, &st.sig);
+    if (cfg_have && !memcmp(b, cfg_saved, CFG_LEN)) return;
+    cfgfile_save(b, CFG_LEN);               /* best effort: power-off continues either way */
 }
 
 static void power_down(void) {
@@ -437,7 +448,7 @@ static int hook_log_start(uint32_t rate) {
     rate_cfg_t q = units_rate_for_hz(rate);
     if (!q.rate_hz) return -1;
     adc_abort(); armed = 0;
-    st.menu_open = 0; st.gen_open = 0;
+    st.menu_open = 0; st.gen_open = 0; st.sig_open = 0;
     rc = q;                              /* apply_fe uses rc.rate_hz for the cal set */
     adc_set_rate(q.psc, q.arr);
     apply_fe();
@@ -550,12 +561,15 @@ int main(void) {
     cal_out_init();
     spiflash_init();
     {   /* stored settings (before USB starts, so nobody else is using the volume) */
-        static uint8_t b[SETTINGS_LEN];
+        static uint8_t b[CFG_LEN];
         int z = 0;
         int n = cfgfile_load(b, sizeof b);
-        if (n > 0 && n <= (int)sizeof b && settings_unpack(b, (uint32_t)n, &st, &cal, &z)) {
+        int full = n == (int)CFG_LEN;            /* a file from the original firmware has no signal block */
+        if (n > 0 && n <= (int)sizeof b && settings_unpack(b, full ? SETTINGS_LEN : (uint32_t)n, &st, &cal, &z)) {
+            if (full) full = sig_unpack(b + SETTINGS_LEN, &st.sig);
             settings_pack(cfg_saved, &st, &cal, z);
-            cfg_have = n == (int)SETTINGS_LEN;   /* an older-version file is rewritten at the next power-off */
+            sig_pack(cfg_saved + SETTINGS_LEN, &st.sig);
+            cfg_have = (uint8_t)full;   /* an older-version file is rewritten at the next power-off */
             if (z) zeroed = 1;
         }
     }
@@ -608,6 +622,7 @@ int main(void) {
             if (chg & (CHG_TRIG | CHG_FE)) ui_draw_markers(&st);
             if ((chg & CHG_MENU) && st.menu_open) ui_draw_menu(&st);
             if ((chg & CHG_GENPAGE) && st.gen_open) ui_draw_gen(&st, gen_pl.actual_mhz);
+            if ((chg & CHG_GENPAGE) && st.sig_open) ui_draw_sig(&st);
         }
         if ((chg & CHG_MEAS) && !(chg & CHG_SCREEN) && have_trace) ui_draw_meas(&st, &last_meas);
         if (chg & ACT_SAVE) {
@@ -624,7 +639,7 @@ int main(void) {
         if (chg & ACT_AUTOSET) do_autoset();
         if (chg & ACT_AUTOZERO) do_autozero();
 
-        if (st.run && !st.menu_open && !st.gen_open) {
+        if (st.run && !st.menu_open && !st.gen_open && !st.sig_open) {
             if (!armed) {
                 if ((int32_t)(millis() - settle_until) >= 0) {   /* not while the front end settles */
                     cap_start(); armed = 1; armed_at = millis();

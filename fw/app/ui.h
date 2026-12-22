@@ -18,6 +18,7 @@ void ui_draw_batt(int pct);
 void ui_toast(const char *msg);            /* top bar, cols 19..32 */
 void ui_toast_clear(void);
 void ui_draw_gen(const scope_state_t *s, uint32_t actual_mhz);   /* generator page (over the plot) */
+void ui_draw_sig(const scope_state_t *s);   /* signal page (over the plot) */
 void ui_draw_gen_marker(int on);           /* top bar col 29: "G" while the generator output is on */
 void ui_draw_usb(int on);                  /* top bar cols 31..33: "USB" while frames stream */
 /* Logger status screen (replaces the plot while logging). */

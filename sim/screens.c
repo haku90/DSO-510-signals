@@ -17,7 +17,7 @@ int sim_save_ppm(const char *path, int scale);
 
 static uint8_t rec[4 * 1200];
 static span_t spans[PLOT_W];
-static uint16_t gtab[GEN_N_MAX];
+static uint16_t gtab[SIG_N_MAX];
 
 static int tdiv_index(uint32_t ns) { for (int i = 0; i < NUM_TDIV; i++) if (tdiv_ns[i] == ns) return i; return 0; }
 static int vdiv_index(uint16_t mv) { for (int i = 0; i < NUM_VDIV; i++) if (vdiv_mv[i] == mv) return i; return 0; }
@@ -34,14 +34,21 @@ static void scene(const scope_state_t *st, int batt, const char *dir, const char
     gen_clamp(&g);
     gen_plan_t p = gen_plan(g.wave == GEN_DC ? 1000u : g.freq_hz);
     gen_table(&g, &p, gtab);
+    uint32_t tn = p.n;
+    int on = g.on;
+    if (st->sig.on) {
+        sig_plan_t q;
+        tn = sig_build(&st->sig, gtab, SIG_N_MAX, &q);
+        p.psc = q.psc; p.arr = q.arr; on = 1;
+    }
     double dac_rate = 240e6 / ((double)(p.psc + 1) * (p.arr + 1));
     float vpc = units_volts_per_code(st->vdiv, st->probe_x10);
     int zero = ADC_CENTER + st->offset;
     uint32_t lcg = 12345;
     for (int i = 0; i < n; i++) {
         double t = (double)i / rc.rate_hz + 0.37e-3;                 /* arbitrary phase */
-        uint32_t k = (uint32_t)(t * dac_rate) % p.n;
-        double v = g.on ? gtab[k] * 3.1 / 4095.0 : 0.0;
+        uint32_t k = (uint32_t)(t * dac_rate) % tn;
+        double v = on ? gtab[k] * 3.1 / 4095.0 : 0.0;
         if (!st->coupling_dc) v -= g.wave == GEN_DC ? g.dc_dv / 10.0 : g.offset_dv / 10.0;
         lcg = lcg * 1103515245u + 12345u;
         int noise = (int)((lcg >> 16) % 3) - 1;
@@ -60,13 +67,14 @@ static void scene(const scope_state_t *st, int batt, const char *dir, const char
     /* same order as redraw_all() */
     ui_draw_static();
     ui_draw_bars(st, 0);
-    ui_draw_gen_marker(st->gen.on);
+    ui_draw_gen_marker(st->gen.on || st->sig.on);
     ui_draw_batt(batt);
     ui_draw_markers(st);
     ui_draw_trace(spans);
     ui_draw_meas(st, &m);
     if (st->menu_open) ui_draw_menu(st);
     if (st->gen_open) ui_draw_gen(st, p.actual_mhz);
+    if (st->sig_open) ui_draw_sig(st);
 
     char path[512];
     snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
@@ -109,6 +117,27 @@ int main(int argc, char **argv) {
     st.gen.wave = GEN_SINE; st.gen.freq_hz = 50000; st.gen.amp_dv = 30; st.tdiv = (int8_t)tdiv_index(2000);
     st.meas_sel[2] = MEAS_AMPL;
     scene(&st, 90, dir, "fast_48msps");
+
+    /* example signals */
+    state_defaults(&st);
+    st.vdiv = (int8_t)vdiv_index(500); st.offset = -75; st.trig_level = (int16_t)(ADC_CENTER - 75 + 75);
+    st.ctl = CTL_GEN; st.sig.on = 1; st.edge = 1; st.sig.fault = SIG_F_NONE;
+    static const struct { uint8_t sig; uint32_t ns; const char *file; } show[] = {
+        {SIG_UART, 1000000, "sig_uart"}, {SIG_I2C, 100000, "sig_i2c"}, {SIG_CAN, 100000, "sig_can"},
+        {SIG_IR, 10000000, "sig_ir"}, {SIG_SERVO, 5000000, "sig_servo"}, {SIG_ECG, 50000000, "sig_ecg"},
+    };
+    for (unsigned i = 0; i < sizeof show / sizeof show[0]; i++) {
+        sig_select(&st.sig, show[i].sig); st.tdiv = (int8_t)tdiv_index(show[i].ns);
+        st.edge = show[i].sig != SIG_SERVO && show[i].sig != SIG_ECG;
+        if (show[i].sig == SIG_ECG) st.sig.opt = 3;        /* 120 bpm: a beat fits the slowest timebase */
+        scene(&st, 90, dir, show[i].file);
+    }
+    sig_select(&st.sig, SIG_UART); st.sig_open = 1; st.sig_item = 6; st.sig_cur = 8; st.tdiv = (int8_t)tdiv_index(1000000);
+    scene(&st, 90, dir, "signals_text");
+    sig_select(&st.sig, SIG_IR); st.sig.fault = SIG_F_BAD; st.sig_item = 1;
+    scene(&st, 90, dir, "signals_ir");
+    st.sig_open = 0; st.menu_open = 1; st.menu_item = 9;
+    scene(&st, 90, dir, "menu_signals");
 
     /* logger status screen (shown while the PC logs over USB) */
     lcd_fill(0, 0, LCD_W, LCD_H, C_BLACK);

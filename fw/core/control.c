@@ -11,6 +11,7 @@ void state_defaults(scope_state_t *s) {
     s->run = 1; s->ctl = CTL_TIME_VOLT; s->menu_open = 0; s->menu_item = 0;
     s->meas_sel[0] = MEAS_FREQ; s->meas_sel[1] = MEAS_DUTY_P; s->meas_sel[2] = MEAS_VPP; s->auto_off = 2;
     gen_defaults(&s->gen); s->gen_open = 0; s->gen_item = 0;
+    sig_defaults(&s->sig); s->sig_open = 0; s->sig_item = 0; s->sig_cur = 0;
 }
 
 static uint32_t gen_key(scope_state_t *s, int k, int t, int tap) {
@@ -36,6 +37,45 @@ static uint32_t gen_key(scope_state_t *s, int k, int t, int tap) {
         gen_clamp(g);
         if (g->on == old.on && g->wave == old.wave && g->fine == old.fine && g->duty_pct == old.duty_pct &&
             g->amp_dv == old.amp_dv && g->offset_dv == old.offset_dv && g->dc_dv == old.dc_dv && g->freq_hz == old.freq_hz) return 0;
+        s->sig.on = 0;                             /* last one touched drives the output */
+        return CHG_GEN | CHG_GENPAGE | CHG_BARS;
+    }
+    return 0;
+}
+
+static uint8_t cyc(uint8_t v, int d, int n) { return (uint8_t)((v + n + d) % n); }
+
+/* Signal page. The wheel changes the selected row; pressing it on Text moves the cursor. */
+static uint32_t sig_key(scope_state_t *s, int k, int t, int tap) {
+    sig_cfg_t *g = &s->sig;
+    if (k == KEY_MODE && (t == KEV_SHORT || t == KEV_LONG)) { s->sig_open = 0; return CHG_SCREEN; }
+    if (k == KEY_UP && tap) { s->sig_item = cyc(s->sig_item, -1, SIG_ROWS); return CHG_GENPAGE; }
+    if (k == KEY_DOWN && tap) { s->sig_item = cyc(s->sig_item, 1, SIG_ROWS); return CHG_GENPAGE; }
+    if (k == KEY_WHEEL_PRESS && t == KEV_SHORT && s->sig_item == 6 && sig_has_text(g->sig)) {
+        s->sig_cur = cyc(s->sig_cur, 1, SIG_TEXT_MAX); return CHG_GENPAGE;
+    }
+    if ((k == KEY_WHEEL_L || k == KEY_WHEEL_R) && tap) {
+        int d = k == KEY_WHEEL_R ? 1 : -1;
+        switch (s->sig_item) {
+        case 0: g->on ^= 1; break;
+        case 1: sig_select(g, cyc(g->sig, d, SIG_NUM)); break;
+        case 2: if (sig_opts(g->sig) < 2) return 0;
+                g->opt = cyc(g->opt, d, sig_opts(g->sig)); break;
+        case 3: if (sig_lines(g->sig) < 2) return 0;
+                g->line = cyc(g->line, d, sig_lines(g->sig)); break;
+        case 4: {
+            int l = clampi(g->level_dv + d, SIG_LEVEL_MIN, SIG_LEVEL_MAX);
+            if (l == g->level_dv) return 0;
+            g->level_dv = (uint8_t)l; break;
+        }
+        case 5: if (!sig_has_fault(g->sig)) return 0;
+                g->fault = cyc(g->fault, d, SIG_F_NUM); break;
+        default: {
+            if (!sig_has_text(g->sig)) return 0;
+            char *c = &g->text[s->sig_cur];
+            *c = (char)(32 + (*c - 32 + 95 + d) % 95); break;
+        }
+        }
         return CHG_GEN | CHG_GENPAGE | CHG_BARS;
     }
     return 0;
@@ -45,6 +85,11 @@ static uint32_t menu_key(scope_state_t *s, int k, int t, int tap) {
     if (s->menu_item == 4 && ((k == KEY_WHEEL_PRESS && t == KEV_SHORT) ||
                               ((k == KEY_WHEEL_L || k == KEY_WHEEL_R) && tap))) {
         s->menu_open = 0; s->gen_open = 1; s->gen_item = 0;
+        return CHG_SCREEN;
+    }
+    if (s->menu_item == 9 && ((k == KEY_WHEEL_PRESS && t == KEV_SHORT) ||
+                              ((k == KEY_WHEEL_L || k == KEY_WHEEL_R) && tap))) {
+        s->menu_open = 0; s->sig_open = 1; s->sig_item = 0;
         return CHG_SCREEN;
     }
     if ((k == KEY_MODE || k == KEY_WHEEL_PRESS) && t == KEV_SHORT) { s->menu_open = 0; return CHG_SCREEN; }
@@ -72,6 +117,7 @@ uint32_t control_handle(scope_state_t *s, kev_t ev) {
     int k = ev.key, t = ev.type, tap = (t == KEV_SHORT || t == KEV_REPEAT);
     if (k == KEY_POWER) return t == KEV_LONG ? ACT_POWEROFF : 0;
     if (s->gen_open) return gen_key(s, k, t, tap);
+    if (s->sig_open) return sig_key(s, k, t, tap);
     if (k == KEY_MODE && t == KEV_LONG) { s->menu_open ^= 1; s->menu_item = 0; return CHG_SCREEN; }
     if (s->menu_open) return menu_key(s, k, t, tap);
     if (k == KEY_MODE && t == KEV_SHORT) { s->ctl = (uint8_t)((s->ctl + 1) % CTL_NUM); return CHG_BARS; }
@@ -84,6 +130,11 @@ uint32_t control_handle(scope_state_t *s, kev_t ev) {
     int v = k == KEY_UP ? 1 : k == KEY_DOWN ? -1 : 0;
     if (s->ctl == CTL_GEN) {
         gen_cfg_t *g = &s->gen;
+        if (s->sig.on) {                           /* wheel: speed, Up/Down: which signal */
+            if (h && sig_opts(s->sig.sig) > 1) { s->sig.opt = cyc(s->sig.opt, h, sig_opts(s->sig.sig)); return CHG_GEN | CHG_BARS; }
+            if (v) { sig_select(&s->sig, cyc(s->sig.sig, -v, SIG_NUM)); return CHG_GEN | CHG_BARS; }
+            return 0;
+        }
         if (g->wave == GEN_DC && (h || k == KEY_WHEEL_PRESS)) return 0;   /* no frequency on DC */
         if (k == KEY_WHEEL_PRESS && t == KEV_SHORT) { g->fine ^= 1; return CHG_BARS; }
         if (h) {

@@ -117,6 +117,44 @@ void ui_draw_gen(const scope_state_t *s, uint32_t actual_mhz) {
     lcd_text(7, 12, "press wheel on Freq: fine", C_GRAY, C_NAVY);
 }
 
+static int put_str(char *d, int k, const char *p, int max) { while (*p && k < max) d[k++] = *p++; d[k] = 0; return k; }
+
+void ui_draw_sig(const scope_state_t *s) {
+    static const char *labels[SIG_ROWS] = {"Output", "Signal", "Speed", "Line", "Level", "Fault", "Text"};
+    const sig_cfg_t *g = &s->sig;
+    char v[SIG_ROWS][20], b[16];
+    put_str(v[0], 0, g->on ? "On" : "Off", 12);
+    put_str(v[1], 0, sig_name(g->sig), 12);
+    int k = put_str(v[2], 0, fmt_u(b, sig_opt_value(g->sig, g->opt), 1), 12);
+    k = put_str(v[2], k, " ", 12);
+    put_str(v[2], k, sig_opt_unit(g->sig), 12);
+    put_str(v[3], 0, sig_line_name(g->sig, g->line), 12);
+    fmt_dv(v[4], g->level_dv);
+    put_str(v[5], 0, sig_fault_name(g->sig, g->fault), 12);
+
+    lcd_fill(6 * 8 - 4, 1 * 16 - 4, 28 * 8 + 8, 12 * 16 + 8, C_NAVY);
+    lcd_text(6, 1, " SIGNALS        Mode=close  ", C_BLACK, C_CYAN);
+    for (int i = 0; i < SIG_ROWS; i++) {
+        uint16_t bg = i == s->sig_item ? C_GRAY : C_NAVY;
+        int dim = (i == 2 && sig_opts(g->sig) < 2) || (i == 3 && sig_lines(g->sig) < 2) ||
+                  (i == 5 && !sig_has_fault(g->sig)) || (i == 6 && !sig_has_text(g->sig));   /* nothing to choose */
+        uint16_t fg = dim ? (bg == C_GRAY ? C_BLACK : C_GRAY) : C_YELLOW;
+        lcd_fill(6 * 8, (3 + i) * 16, 28 * 8, 16, bg);
+        lcd_text(7, 3 + i, labels[i], C_WHITE, bg);
+        if (i < 6) {
+            if (!dim) lcd_text(18, 3 + i, "<             >", C_CYAN, bg);
+            lcd_text(20, 3 + i, v[i], fg, bg);
+        } else if (dim) lcd_text(20, 3 + i, "-", fg, bg);
+        else for (int c = 0; c < SIG_TEXT_MAX; c++) {
+            char ch[2] = {g->text[c], 0};
+            int cur = i == s->sig_item && c == s->sig_cur;
+            lcd_text(17 + c, 3 + i, ch, cur ? C_BLACK : C_YELLOW, cur ? C_YELLOW : C_BLACK);
+        }
+    }
+    lcd_text(6, 11, sig_hint(g->sig), C_WHITE, C_NAVY);
+    lcd_text(6, 12, s->sig_item == 6 && sig_has_text(g->sig) ? "wheel: letter  press: next" : "repeats without end", C_GRAY, C_NAVY);
+}
+
 void ui_draw_bars(const scope_state_t *s, int uncal) {
     /* what the wheel | Up/Down adjust; padded to 16 columns (cols 12..27); col 28 is a gap, 29 the G marker, 31..33 the USB marker, 35 the uncalibrated mark */
     static const char *ctl_names[] = {"Time | Volts    ", "TrigPos | Offset", "TrigPos | Level ", "Gen Freq | Amp  "};
@@ -125,7 +163,15 @@ void ui_draw_bars(const scope_state_t *s, int uncal) {
     int c = lcd_text(0, 0, " ", C_WHITE, C_BLACK);
     c = lcd_text(c, 0, fmt_si(b, (float)tdiv_ns[s->tdiv] * 1e-9f, "s", 1), C_WHITE, C_BLACK);
     lcd_text(7, 0, s->run ? "RUN " : "STOP", C_BLACK, s->run ? C_GREEN : C_RED);
-    if (s->ctl == CTL_GEN) {
+    if (s->ctl == CTL_GEN && s->sig.on) {
+        char l[24], t[12];
+        int k = put_str(l, 0, sig_name(s->sig.sig), 9);
+        k = put_str(l, k, " ", 16);
+        k = put_str(l, k, fmt_u(t, sig_opt_value(s->sig.sig, s->sig.opt), 1), 16);
+        while (k < 16) l[k++] = ' ';
+        l[k] = 0;
+        lcd_text(12, 0, l, C_CYAN, C_BLACK);
+    } else if (s->ctl == CTL_GEN) {
         char l[24], t[8];
         int k = 0;
         const char *p = "Gen ";
@@ -182,16 +228,16 @@ void ui_draw_meas(const scope_state_t *s, const meas_t *m) {
 
 void ui_draw_menu(const scope_state_t *s) {
     static const char *labels[MENU_ITEMS] = {"Coupling", "Probe", "Trigger", "Edge", "Generator",
-                                             "Meas 1", "Meas 2", "Meas 3", "Auto off"};
+                                             "Meas 1", "Meas 2", "Meas 3", "Auto off", "Signals"};
     static const char *off_names[AUTO_OFF_NUM] = {"Off", "5 min", "10 min", "30 min"};
     static const char *trig_names[] = {"Auto", "Normal", "Single"};
     const char *vals[MENU_ITEMS] = {
         s->coupling_dc ? "DC" : "AC", s->probe_x10 ? "x10" : "x1",
         trig_names[s->trig_mode], s->edge ? "Falling" : "Rising", "open >",
         meas_name(s->meas_sel[0]), meas_name(s->meas_sel[1]), meas_name(s->meas_sel[2]),
-        off_names[s->auto_off < AUTO_OFF_NUM ? s->auto_off : 0],
+        off_names[s->auto_off < AUTO_OFF_NUM ? s->auto_off : 0], "open >",
     };
-    lcd_fill(6 * 8 - 4, 1 * 16 - 4, 28 * 8 + 8, 11 * 16 + 8, C_NAVY);
+    lcd_fill(6 * 8 - 4, 1 * 16 - 4, 28 * 8 + 8, 12 * 16 + 8, C_NAVY);
     lcd_text(6, 1, " SETTINGS        Mode=close ", C_BLACK, C_CYAN);
     for (int i = 0; i < MENU_ITEMS; i++) {
         uint16_t bg = i == s->menu_item ? C_GRAY : C_NAVY;
