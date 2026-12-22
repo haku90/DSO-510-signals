@@ -42,7 +42,7 @@ APRS position packets (AFSK 1200) and GPS NMEA (GGA + RMC, running clock) with y
 
 Each has a speed, a wire (one output, so SCL *or* SDA), a high level of 0.5-3.1 V and a **fault**: noise, glitches, or
 a protocol error such as a missing stop bit, NACK or bad CRC. UART, I2C, SPI and CAN carry your own text. Changing
-anything on the Generator page hands the output back to the generator. In the "Gen" control mode the wheel changes
+anything on the Generator page hands the output back to the generator. RUN switches the output on and off on both pages. In the "Gen" control mode the wheel changes
 the speed and Up/Down the signal. Levels are 0-3.1 V logic: this is not RS-232, RS-485 or a differential CAN bus.
 
 Code: `fw/core/signals.c`; `tests/test_signals.c` decodes every frame back. Runs on a DSO-510; the signals are checked by decoders on the PC, not yet with instruments.

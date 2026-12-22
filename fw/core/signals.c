@@ -66,6 +66,14 @@ const char *sig_line_label(int s) { const char *l = info[sigi(s)].linel; return 
 int sig_lines(int s) { return info[sigi(s)].nline; }
 const char *sig_line_name(int s, int l) { const sig_info_t *i = &info[sigi(s)]; return i->line[l >= 0 && l < i->nline ? l : 0]; }
 int sig_has_fault(int s) { return sigi(s) != SIG_NOISE; }
+uint32_t sig_view(const sig_cfg_t *c) {
+    static const uint16_t v[SIG_NUM] = {
+        [SIG_UART] = 480, [SIG_I2C] = 560, [SIG_SPI] = 480, [SIG_ONEWIRE] = 616, [SIG_CAN] = 640, [SIG_DMX] = 420,
+        [SIG_NOISE] = 320, [SIG_APRS] = 440, [SIG_GPS] = 240,
+    };
+    uint32_t n = c->sig < SIG_NUM ? v[c->sig] : 0;
+    return n ? n : SIG_N_MAX;                          /* the rest: all of it */
+}
 const char *sig_hint(int s) { return info[sigi(s)].hint; }
 const char *sig_fault_name(int s, int f) {
     return !sig_has_fault(s) ? "-" : f == SIG_F_NOISE ? "Noise" : f == SIG_F_GLITCH ? "Glitches" :

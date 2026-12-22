@@ -206,7 +206,8 @@ void test_control_gen(void) {
     control_handle(&s, K(KEV_SHORT, KEY_UP));
     CHECK_EQ(s.gen_item, 5);
     /* page swallows scope keys */
-    CHECK_EQ(control_handle(&s, K(KEV_SHORT, KEY_RUN)), 0);
+    CHECK_EQ(control_handle(&s, K(KEV_SHORT, KEY_RUN)), CHG_GEN | CHG_GENPAGE | CHG_BARS);   /* RUN: output on/off */
+    CHECK_EQ(control_handle(&s, K(KEV_SHORT, KEY_RUN)), CHG_GEN | CHG_GENPAGE | CHG_BARS);   /* and back */
     CHECK_EQ(control_handle(&s, K(KEV_LONG, KEY_RUN)), 0);
     CHECK_EQ(control_handle(&s, K(KEV_SHORT, KEY_AUTO)), 0);
     CHECK_EQ(s.run, 1);

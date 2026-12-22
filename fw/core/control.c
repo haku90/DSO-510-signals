@@ -19,12 +19,16 @@ static uint32_t gen_key(scope_state_t *s, int k, int t, int tap) {
     if (k == KEY_MODE && (t == KEV_SHORT || t == KEV_LONG)) { s->gen_open = 0; return CHG_SCREEN; }
     if (k == KEY_UP && tap) { s->gen_item = (uint8_t)((s->gen_item + GEN_ROWS - 1) % GEN_ROWS); return CHG_GENPAGE; }
     if (k == KEY_DOWN && tap) { s->gen_item = (uint8_t)((s->gen_item + 1) % GEN_ROWS); return CHG_GENPAGE; }
+    if ((k == KEY_RUN && t == KEV_SHORT) || (s->gen_item == 0 && (k == KEY_WHEEL_L || k == KEY_WHEEL_R) && tap)) {
+        g->on = s->sig.on || !g->on;               /* while a signal plays, the generator counts as off */
+        s->sig.on = 0;
+        return CHG_GEN | CHG_GENPAGE | CHG_BARS;
+    }
     if (k == KEY_WHEEL_PRESS && t == KEV_SHORT && s->gen_item == 2) { g->fine ^= 1; return CHG_GENPAGE | CHG_BARS; }
     if ((k == KEY_WHEEL_L || k == KEY_WHEEL_R) && tap) {
         int d = k == KEY_WHEEL_R ? 1 : -1;
         gen_cfg_t old = *g;
         switch (s->gen_item) {
-        case 0: g->on ^= 1; break;
         case 1: g->wave = (uint8_t)((g->wave + GEN_NUM_WAVES + d) % GEN_NUM_WAVES); break;
         case 2: g->freq_hz = gen_freq_step(g->freq_hz, d, g->fine); break;
         case 3: g->amp_dv = (uint8_t)clampi(g->amp_dv + d, 1, GEN_AMP_MAX_DV); break;
@@ -51,6 +55,7 @@ static uint32_t sig_key(scope_state_t *s, int k, int t, int tap) {
     if (k == KEY_MODE && (t == KEV_SHORT || t == KEV_LONG)) { s->sig_open = 0; return CHG_SCREEN; }
     if (k == KEY_UP && tap) { s->sig_item = cyc(s->sig_item, -1, SIG_ROWS); s->sig_cur = 0; return CHG_GENPAGE; }
     if (k == KEY_DOWN && tap) { s->sig_item = cyc(s->sig_item, 1, SIG_ROWS); s->sig_cur = 0; return CHG_GENPAGE; }
+    if (k == KEY_RUN && t == KEV_SHORT) { g->on ^= 1; return CHG_GEN | CHG_GENPAGE | CHG_BARS; }
     if (k == KEY_WHEEL_PRESS && t == KEV_SHORT && s->sig_item >= 6 && sig_has_field(g->sig, s->sig_item - 6)) {
         s->sig_cur = (uint8_t)sig_field_next(g, s->sig_item - 6, s->sig_cur); return CHG_GENPAGE;
     }

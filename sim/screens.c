@@ -73,8 +73,12 @@ static void scene(const scope_state_t *st, int batt, const char *dir, const char
     ui_draw_trace(spans);
     ui_draw_meas(st, &m);
     if (st->menu_open) ui_draw_menu(st);
-    if (st->gen_open) ui_draw_gen(st, p.actual_mhz);
-    if (st->sig_open) ui_draw_sig(st);
+    if (st->gen_open) { static uint16_t gt[GEN_N_MAX]; gen_plan_t q = gen_plan(g.freq_hz); gen_table(&g, &q, gt); ui_draw_gen(st, q.actual_mhz, gt, q.n, q.m); }
+    if (st->sig_open) {
+        sig_plan_t q;
+        uint32_t len = sig_build(&st->sig, 0, gtab, SIG_N_MAX, &q);
+        ui_draw_sig(st, gtab, len);
+    }
 
     char path[512];
     snprintf(path, sizeof path, "%s/%s.ppm", dir, name);

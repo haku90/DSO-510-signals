@@ -65,6 +65,7 @@ int sig_field_next(const sig_cfg_t *c, int fld, int cur);      /* next character
 void sig_field_edit(sig_cfg_t *c, int fld, int cur, int d);
 int sig_has_fault(int sig);
 const char *sig_fault_name(int sig, int fault);
+uint32_t sig_view(const sig_cfg_t *c);            /* how many samples from the start make a readable preview */
 const char *sig_hint(int sig);                    /* one line on what is played, at most 28 characters */
 
 void sig_pack(uint8_t *out, const sig_cfg_t *c);         /* out[SIG_BLOCK_LEN] */

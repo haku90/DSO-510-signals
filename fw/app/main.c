@@ -74,14 +74,14 @@ static gen_plan_t gen_pl;
 static uint16_t sig_tab[SIG_N_MAX];      /* example signal, also played by DMA */
 
 static uint16_t sig_every;                 /* ms between repeats of a signal that is not a plain loop; 0 = loop */
-static uint32_t sig_next, sig_seq;
+static uint32_t sig_next, sig_seq, sig_n;
 
 static void sig_play(void) {
     sig_plan_t sp;
     sig_every = 0;
     gendac_hold();                        /* DMA must not read the table while it is rewritten */
     if (!sig_build(&st.sig, sig_seq, sig_tab, SIG_N_MAX, &sp)) { gendac_off(); return; }
-    sig_every = sp.every_ms;
+    sig_every = sp.every_ms; sig_n = sp.n;
     if (sig_every) gendac_once(sig_tab, sp.n, sp.psc, sp.arr);
     else gendac_load(sig_tab, sp.n, sp.psc, sp.arr);
 }
@@ -184,6 +184,17 @@ static int capture_blocking(void) {
     return 0;
 }
 
+/* The pages preview the table that is playing; one that is not playing is rendered here first. */
+static void draw_sig_page(void) {
+    sig_plan_t sp;
+    if (!st.sig.on) sig_n = sig_build(&st.sig, 0, sig_tab, SIG_N_MAX, &sp);
+    ui_draw_sig(&st, sig_tab, sig_n);
+}
+static void draw_gen_page(void) {
+    if (!st.gen.on || st.sig.on) gen_table(&st.gen, &gen_pl, gen_tab);
+    ui_draw_gen(&st, gen_pl.actual_mhz, gen_tab, gen_pl.n, gen_pl.m);
+}
+
 static void redraw_all(void) {
     ui_draw_static();
     draw_bars();
@@ -191,8 +202,8 @@ static void redraw_all(void) {
     if (have_trace) { ui_draw_trace(spans); ui_draw_meas(&st, &last_meas); }
     next_batt = millis();
     if (st.menu_open) ui_draw_menu(&st);
-    if (st.gen_open) ui_draw_gen(&st, gen_pl.actual_mhz);
-    if (st.sig_open) ui_draw_sig(&st);
+    if (st.gen_open) draw_gen_page();
+    if (st.sig_open) draw_sig_page();
 }
 
 static void process_capture(void) {
@@ -645,8 +656,8 @@ int main(void) {
             if (chg & CHG_BARS) draw_bars();
             if (chg & (CHG_TRIG | CHG_FE)) ui_draw_markers(&st);
             if ((chg & CHG_MENU) && st.menu_open) ui_draw_menu(&st);
-            if ((chg & CHG_GENPAGE) && st.gen_open) ui_draw_gen(&st, gen_pl.actual_mhz);
-            if ((chg & CHG_GENPAGE) && st.sig_open) ui_draw_sig(&st);
+            if ((chg & CHG_GENPAGE) && st.gen_open) draw_gen_page();
+            if ((chg & CHG_GENPAGE) && st.sig_open) draw_sig_page();
         }
         if ((chg & CHG_MEAS) && !(chg & CHG_SCREEN) && have_trace) ui_draw_meas(&st, &last_meas);
         if (chg & ACT_SAVE) {

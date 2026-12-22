@@ -436,6 +436,10 @@ static void t_menu(void) {
     CHECK_EQ(s.sig_cur, 0);
     CHECK_EQ(control_handle(&s, K(KEV_LONG, KEY_POWER)), ACT_POWEROFF);
     CHECK_EQ(key(&s, KEY_MODE), CHG_SCREEN); CHECK_EQ(s.sig_open, 0); CHECK_EQ(s.sig.on, 1);
+    /* RUN switches the output on both pages, and does not stop the scope */
+    s.sig_open = 1; CHECK_EQ(key(&s, KEY_RUN), R); CHECK_EQ(s.sig.on, 0); key(&s, KEY_RUN); CHECK_EQ(s.sig.on, 1); CHECK_EQ(s.run, 1); s.sig_open = 0;
+    s.gen_open = 1; s.gen.on = 1; CHECK_EQ(key(&s, KEY_RUN), R); CHECK_EQ(s.gen.on, 1); CHECK_EQ(s.sig.on, 0);
+    key(&s, KEY_RUN); CHECK_EQ(s.gen.on, 0); CHECK_EQ(s.run, 1); s.gen.on = 1; s.gen_open = 0; s.sig.on = 1;
     /* quick control */
     s.ctl = CTL_GEN; uint32_t f = s.gen.freq_hz;
     CHECK_EQ(key(&s, KEY_WHEEL_R), CHG_GEN | CHG_BARS); CHECK_EQ(s.sig.opt, 5); CHECK_EQ(s.gen.freq_hz, f);
